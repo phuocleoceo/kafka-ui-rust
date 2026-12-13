@@ -435,7 +435,7 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
                       />
                     </div>
                   </div>
-                  <label className="flex items-center gap-2 text-amber-400">
+                  <label className="flex cursor-pointer items-center gap-2 text-amber-400 select-none">
                     <input
                       type="checkbox"
                       checked={profile.tls?.skipHostnameVerification ?? false}

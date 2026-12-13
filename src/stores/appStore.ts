@@ -97,6 +97,11 @@ interface AppStoreState {
 
   openTab: (tab: Omit<AppTab, "id">) => void;
   closeTab: (id: string) => void;
+  closeOtherTabs: (id: string) => void;
+  closeTabsToLeft: (id: string) => void;
+  closeTabsToRight: (id: string) => void;
+  closeClusterTabs: (clusterId: string) => void;
+  closeAllTabs: () => void;
   setActiveTab: (id: string) => void;
   setActiveCluster: (clusterId: string | null) => void;
   setTheme: (theme: "dark" | "light") => void;
@@ -164,10 +169,82 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (idx === -1) return state;
       const nextTabs = state.tabs.filter((t) => t.id !== id);
       let nextActive = state.activeTabId;
+      let nextClusterId = state.activeClusterId;
       if (state.activeTabId === id) {
-        nextActive = nextTabs[Math.max(0, idx - 1)]?.id ?? null;
+        const fallback = nextTabs[Math.max(0, idx - 1)] ?? null;
+        nextActive = fallback?.id ?? null;
+        if (fallback) {
+          nextClusterId = fallback.clusterId;
+        }
       }
-      return { tabs: nextTabs, activeTabId: nextActive };
+      return { tabs: nextTabs, activeTabId: nextActive, activeClusterId: nextClusterId };
+    }),
+
+  closeOtherTabs: (id) =>
+    set((state) => {
+      const target = state.tabs.find((t) => t.id === id);
+      if (!target) return state;
+      return {
+        tabs: [target],
+        activeTabId: target.id,
+        activeClusterId: target.clusterId,
+      };
+    }),
+
+  closeTabsToLeft: (id) =>
+    set((state) => {
+      const idx = state.tabs.findIndex((t) => t.id === id);
+      if (idx <= 0) return state;
+      const nextTabs = state.tabs.slice(idx);
+      const activeStillOpen = nextTabs.some((t) => t.id === state.activeTabId);
+      const fallback = nextTabs[0] ?? null;
+      return {
+        tabs: nextTabs,
+        activeTabId: activeStillOpen ? state.activeTabId : (fallback?.id ?? null),
+        activeClusterId: activeStillOpen
+          ? state.activeClusterId
+          : (fallback?.clusterId ?? state.activeClusterId),
+      };
+    }),
+
+  closeTabsToRight: (id) =>
+    set((state) => {
+      const idx = state.tabs.findIndex((t) => t.id === id);
+      if (idx === -1 || idx >= state.tabs.length - 1) return state;
+      const nextTabs = state.tabs.slice(0, idx + 1);
+      const activeStillOpen = nextTabs.some((t) => t.id === state.activeTabId);
+      const fallback = nextTabs[nextTabs.length - 1] ?? null;
+      return {
+        tabs: nextTabs,
+        activeTabId: activeStillOpen ? state.activeTabId : (fallback?.id ?? null),
+        activeClusterId: activeStillOpen
+          ? state.activeClusterId
+          : (fallback?.clusterId ?? state.activeClusterId),
+      };
+    }),
+
+  closeClusterTabs: (clusterId) =>
+    set((state) => {
+      const nextTabs = state.tabs.filter((t) => t.clusterId !== clusterId);
+      if (nextTabs.length === state.tabs.length) return state;
+      const activeStillOpen = nextTabs.some((t) => t.id === state.activeTabId);
+      if (activeStillOpen) {
+        return { tabs: nextTabs };
+      }
+      const prevIdx = state.tabs.findIndex((t) => t.id === state.activeTabId);
+      const fallback =
+        nextTabs[Math.min(Math.max(0, prevIdx), nextTabs.length - 1)] ?? null;
+      return {
+        tabs: nextTabs,
+        activeTabId: fallback?.id ?? null,
+        activeClusterId: fallback ? fallback.clusterId : state.activeClusterId,
+      };
+    }),
+
+  closeAllTabs: () =>
+    set((state) => {
+      if (state.tabs.length === 0) return state;
+      return { tabs: [], activeTabId: null };
     }),
 
   setActiveTab: (id) =>

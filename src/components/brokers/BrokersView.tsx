@@ -146,7 +146,7 @@ export const BrokersView: React.FC<Props> = ({ clusterView }) => {
                 placeholder="Filter config key..."
                 className="w-64 rounded border border-border bg-background px-2.5 py-1.5"
               />
-              <label className="flex items-center gap-1.5">
+              <label className="flex cursor-pointer items-center gap-1.5 select-none">
                 <input
                   type="checkbox"
                   checked={onlyOverrides}
