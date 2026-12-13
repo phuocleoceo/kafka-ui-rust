@@ -41,7 +41,7 @@
 
 ## 2. Tech Stack đề xuất
 
-> **Quy ước phiên bản**: Dùng bản stable mới nhất tại thời điểm khởi tạo dự án và pin qua `Cargo.lock` / `pnpm-lock.yaml`. Các số phiên bản dưới đây là mức tối thiểu tham khảo, không phải bắt buộc.
+> **Quy ước phiên bản**: Dùng bản stable mới nhất tại thời điểm khởi tạo dự án và pin qua `Cargo.lock` / `package-lock.json`. Các số phiên bản dưới đây là mức tối thiểu tham khảo, không phải bắt buộc.
 
 ### 2.1. Lớp Desktop & Core Backend (Rust)
 | Thành phần | Công nghệ / Crate | Ghi chú |
@@ -64,7 +64,7 @@
 ### 2.2. Giao diện người dùng (Frontend)
 | Thành phần | Công nghệ / Package | Ghi chú |
 | :--- | :--- | :--- |
-| **Framework** | React 19 + TypeScript 5 + Vite (bản stable mới nhất) + `pnpm` | Phổ biến, build nhanh, hệ sinh thái mạnh. |
+| **Framework** | React 19 + TypeScript 5 + Vite (bản stable mới nhất) + `npm` | Phổ biến, build nhanh, hệ sinh thái mạnh. |
 | **Styling & UI Kit** | Tailwind CSS v4 + shadcn/ui (Radix UI) | Dark/Light mode, giao diện Desktop hiện đại (VS Code / Linear style). |
 | **State & Data** | TanStack Query v5 + Zustand v5 | Query cache cho Tauri `invoke`; Zustand quản lý tabs, active cluster, bộ lọc đang mở. |
 | **Table & Virtualization** | TanStack Table v8 + TanStack Virtual | Cuộn mượt hàng chục nghìn topics / messages. |
@@ -85,7 +85,7 @@ kafka-ui-rust/
 ├── plan.md
 ├── docs/adr/                       # Architecture Decision Records (mỗi quyết định lớn 1 file)
 ├── Cargo.toml                      # Cargo workspace root
-├── package.json                    # Frontend (pnpm)
+├── package.json                    # Frontend (npm)
 ├── deny.toml                       # cargo-deny: license & security advisories
 ├── docker-compose.dev.yml          # Dev: Kafka KRaft (SASL_SSL + PLAINTEXT listeners), Schema Registry, Kafka Connect
 ├── scripts/                        # Sinh cert TLS dev, seed dữ liệu test (JSON/Avro/Protobuf, tombstone, headers)

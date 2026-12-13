@@ -19,21 +19,18 @@ Tài liệu này hướng dẫn cách chạy chế độ phát triển (`dev`), 
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
   ```
-* **Node.js (≥ 20) & pnpm**:
-  ```bash
-  npm install -g pnpm
-  ```
+* **Node.js (≥ 20)** (đã kèm sẵn `npm`): tải từ [nodejs.org](https://nodejs.org/) hoặc `brew install node`.
 
 ### 1.2. Chạy & Đóng gói
 ```bash
 # Cài dependencies frontend
-pnpm install
+npm install
 
 # Chạy ứng dụng chế độ dev (có hot-reload)
-pnpm tauri dev
+npm run tauri dev
 
 # Build bộ cài đặt .app và .dmg
-pnpm tauri build
+npm run tauri build
 ```
 
 * File đầu ra nằm tại:
@@ -43,7 +40,7 @@ pnpm tauri build
 ### 1.3. Cross-compile bản Intel (`x86_64`) trên máy Apple Silicon (`arm64`)
 ```bash
 rustup target add x86_64-apple-darwin
-pnpm tauri build --target x86_64-apple-darwin
+npm run tauri build -- --target x86_64-apple-darwin
 ```
 
 ### 1.4. Lưu ý Gatekeeper (với bản build chưa ký số)
@@ -61,22 +58,19 @@ Hoặc nhấp chuột phải vào ứng dụng → chọn **Open**.
 1. **Visual Studio C++ Build Tools**: Tải từ [visualstudio.microsoft.com/visual-cpp-build-tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) và chọn workload **Desktop development with C++** (bắt buộc để compile `librdkafka` và OpenSSL).
 2. **CMake**: Tải từ [cmake.org/download](https://cmake.org/download/) và chọn **Add CMake to the system PATH**.
 3. **Rust (MSVC toolchain)**: Cài qua [rustup.rs](https://rustup.rs/) (mặc định `x86_64-pc-windows-msvc`).
-4. **Node.js (≥ 20) & pnpm**:
-   ```powershell
-   npm install -g pnpm
-   ```
+4. **Node.js (≥ 20)** (đã kèm sẵn `npm`): tải từ [nodejs.org](https://nodejs.org/).
 5. **WebView2 Runtime**: Đã cài sẵn trên Windows 10/11 (nếu thiếu, tải Evergreen Bootstrapper từ Microsoft).
 
 ### 2.2. Chạy & Đóng gói
 Mở **PowerShell** hoặc **Developer Command Prompt for VS**:
 ```powershell
-pnpm install
+npm install
 
 # Chạy trực tiếp ở chế độ dev
-pnpm tauri dev
+npm run tauri dev
 
 # Build bộ cài .msi và .exe (NSIS)
-pnpm tauri build
+npm run tauri build
 ```
 
 * File đầu ra nằm tại:
@@ -109,21 +103,20 @@ sudo dnf install -y \
   libsecret-devel
 ```
 
-Cài thêm Rust (`rustup`), Node.js (≥ 20) và `pnpm`:
+Cài thêm Rust (`rustup`), Node.js (≥ 20, đã kèm sẵn `npm`):
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-npm install -g pnpm
 ```
 
 ### 3.2. Chạy & Đóng gói
 ```bash
-pnpm install
+npm install
 
 # Chạy trực tiếp ở chế độ dev
-pnpm tauri dev
+npm run tauri dev
 
 # Build .deb, .rpm và .AppImage
-pnpm tauri build
+npm run tauri build
 ```
 
 * File đầu ra nằm tại:
@@ -200,7 +193,7 @@ Thông tin kết nối mẫu khi bấm **Add Cluster** trong ứng dụng:
 
 ```bash
 # Kiểm tra Frontend (TypeScript, ESLint, Vitest, Production Build)
-pnpm typecheck && pnpm lint && pnpm test && pnpm build
+npm run typecheck && npm run lint && npm test && npm run build
 
 # Kiểm tra Rust (Format, Clippy chặt, Unit Tests)
 cargo fmt --all -- --check

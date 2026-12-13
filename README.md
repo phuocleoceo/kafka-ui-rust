@@ -36,14 +36,14 @@ docker compose -f docker-compose.dev.yml up -d
 bash scripts/seed-dev-data.sh
 
 # 2. Install frontend deps & run tests
-pnpm install
-pnpm test
+npm install
+npm test
 
 # 3. Run Rust workspace tests
 cargo test --workspace --exclude kafka-ui-desktop
 
 # 4. Launch Tauri desktop app in dev mode
-pnpm tauri dev
+npm run tauri dev
 ```
 
 ## Note on Unsigned Preview Builds
