@@ -10,15 +10,23 @@ import {
   ShieldAlert,
   Trash2,
 } from "lucide-react";
-import { api, extractErrorMessage, type ClusterProfileView } from "@/bindings";
+import {
+  api,
+  extractErrorMessage,
+  type ClusterProfileView,
+  type WorkspaceData,
+} from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
 import { ConfirmDangerDialog } from "@/components/layout/ConfirmDangerDialog";
 import { MessageBrowserView } from "@/components/messages/MessageBrowserView";
+import { CardSkeletonGrid } from "@/components/ui/Skeleton";
 
 interface Props {
   clusterView: ClusterProfileView;
   allClusters: ClusterProfileView[];
   topicName: string;
+  workspace?: WorkspaceData;
+  onUpdateWorkspace?: (next: WorkspaceData) => Promise<void> | void;
 }
 
 function humanizeConfigValue(key: string, value?: string | null): string {
@@ -36,7 +44,13 @@ function humanizeConfigValue(key: string, value?: string | null): string {
   return value;
 }
 
-export const TopicDetailView: React.FC<Props> = ({ clusterView, allClusters, topicName }) => {
+export const TopicDetailView: React.FC<Props> = ({
+  clusterView,
+  allClusters,
+  topicName,
+  workspace,
+  onUpdateWorkspace,
+}) => {
   const cluster = clusterView.profile;
   const showToast = useAppStore((s) => s.showToast);
   const [subTab, setSubTab] = useState<
@@ -149,6 +163,8 @@ export const TopicDetailView: React.FC<Props> = ({ clusterView, allClusters, top
             allClusters={allClusters}
             topicName={topicName}
             partitionCount={detailsQ.data?.summary.partitionCount ?? 1}
+            workspace={workspace}
+            onUpdateWorkspace={onUpdateWorkspace}
           />
         )}
 
@@ -260,7 +276,7 @@ export const TopicDetailView: React.FC<Props> = ({ clusterView, allClusters, top
                 Re-run Sample (5,000 msgs)
               </button>
             </div>
-            {analysisQ.isLoading && <div className="text-muted-foreground">Sampling topic messages...</div>}
+            {analysisQ.isLoading && <CardSkeletonGrid count={4} />}
             {analysisQ.data && (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

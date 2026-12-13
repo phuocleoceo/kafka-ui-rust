@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { HardDrive, RefreshCw, Server, Sliders, Activity } from "lucide-react";
 import { api, extractErrorMessage, type ClusterProfileView } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
+import { TableSkeletonRows } from "@/components/ui/Skeleton";
 
 interface Props {
   clusterView: ClusterProfileView;
@@ -103,25 +104,29 @@ export const BrokersView: React.FC<Props> = ({ clusterView }) => {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/50">
-              {brokersQ.data?.map((b) => (
-                <tr key={b.id} className="hover:bg-muted/30">
-                  <td className="py-2.5 pr-4 font-mono font-semibold">#{b.id}</td>
-                  <td className="py-2.5 pr-4 font-mono">
-                    {b.host}:{b.port}
-                  </td>
-                  <td className="py-2.5 pr-4">
-                    {b.isController ? (
-                      <span className="rounded bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
-                        CONTROLLER
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground">Broker</span>
-                    )}
-                  </td>
-                  <td className="py-2.5 pr-4 font-mono">{b.leaderPartitions}</td>
-                  <td className="py-2.5 font-mono">{b.replicaPartitions}</td>
-                </tr>
-              ))}
+              {brokersQ.isLoading ? (
+                <TableSkeletonRows columns={5} rows={4} />
+              ) : (
+                brokersQ.data?.map((b) => (
+                  <tr key={b.id} className="hover:bg-muted/30">
+                    <td className="py-2.5 pr-4 font-mono font-semibold">#{b.id}</td>
+                    <td className="py-2.5 pr-4 font-mono">
+                      {b.host}:{b.port}
+                    </td>
+                    <td className="py-2.5 pr-4">
+                      {b.isController ? (
+                        <span className="rounded bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
+                          CONTROLLER
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">Broker</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-4 font-mono">{b.leaderPartitions}</td>
+                    <td className="py-2.5 font-mono">{b.replicaPartitions}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         )}

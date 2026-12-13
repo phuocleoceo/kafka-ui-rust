@@ -4,15 +4,21 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { formatJsonLossless } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
 import { TabBar } from "@/components/layout/TabBar";
+import { JsonPayloadViewer } from "@/components/messages/JsonPayloadViewer";
 import App from "@/App";
 
 describe("Kafka UI Desktop Frontend", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     useAppStore.setState({
       tabs: [],
+      closedTabs: [],
       activeTabId: null,
       activeClusterId: null,
+      sidebarCollapsed: false,
+      sidebarWidth: 240,
       locale: "en",
+      toasts: [],
       toast: null,
     });
   });
@@ -155,5 +161,81 @@ describe("Kafka UI Desktop Frontend", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Close Other Tabs" }));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(useAppStore.getState().tabs.map((tb) => tb.title)).toEqual(["Overview"]);
+  });
+
+  it("supports pinning, reordering, reopening closed tabs, toast stack, and sidebar controls", () => {
+    const store = useAppStore.getState();
+    store.openTab({
+      clusterId: "c1",
+      clusterName: "prod",
+      environment: "prod",
+      kind: "overview",
+      title: "Overview",
+    });
+    store.openTab({
+      clusterId: "c1",
+      clusterName: "prod",
+      environment: "prod",
+      kind: "topics",
+      title: "Topics",
+    });
+    store.openTab({
+      clusterId: "c1",
+      clusterName: "prod",
+      environment: "prod",
+      kind: "brokers",
+      title: "Brokers",
+    });
+
+    // Pin "Brokers" -> moves to the pinned group on the left
+    const brokersId = useAppStore.getState().tabs[2].id;
+    useAppStore.getState().togglePinTab(brokersId);
+    expect(useAppStore.getState().tabs[0].id).toBe(brokersId);
+    expect(useAppStore.getState().tabs[0].pinned).toBe(true);
+
+    // Reorder unpinned tabs ("Overview" and "Topics")
+    const overviewId = useAppStore.getState().tabs[1].id;
+    const topicsId = useAppStore.getState().tabs[2].id;
+    useAppStore.getState().reorderTabs(topicsId, overviewId);
+    expect(useAppStore.getState().tabs.map((tb) => tb.title)).toEqual([
+      "Brokers",
+      "Topics",
+      "Overview",
+    ]);
+
+    // Close All Tabs preserves pinned tabs and records closed history
+    useAppStore.getState().closeAllTabs();
+    expect(useAppStore.getState().tabs.map((tb) => tb.title)).toEqual(["Brokers"]);
+    expect(useAppStore.getState().closedTabs.length).toBe(2);
+
+    // Reopen last closed tab restores it
+    useAppStore.getState().reopenClosedTab();
+    expect(useAppStore.getState().tabs.length).toBe(2);
+
+    // Toast stack holds multiple toasts and dismisses individually
+    useAppStore.getState().showToast("info", "First");
+    useAppStore.getState().showToast("error", "Second", "Detail text");
+    expect(useAppStore.getState().toasts.length).toBe(2);
+    const firstToastId = useAppStore.getState().toasts[0].id;
+    useAppStore.getState().dismissToast(firstToastId);
+    expect(useAppStore.getState().toasts.map((item) => item.title)).toEqual(["Second"]);
+
+    // Sidebar collapse & clamped width
+    useAppStore.getState().toggleSidebar();
+    expect(useAppStore.getState().sidebarCollapsed).toBe(true);
+    useAppStore.getState().setSidebarWidth(999);
+    expect(useAppStore.getState().sidebarWidth).toBe(420);
+  });
+
+  it("renders interactive JSON tree viewer while preserving 64-bit integers", () => {
+    render(
+      <JsonPayloadViewer
+        raw='{"orderId":9007199254740993,"status":"OK"}'
+        isJsonHint
+      />
+    );
+    expect(screen.getByText("9007199254740993")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Raw" }));
+    expect(screen.getByText("9007199254740993")).toBeInTheDocument();
   });
 });

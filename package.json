@@ -1,7 +1,7 @@
 {
   "name": "kafka-ui",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "Standalone cross-platform Kafka UI Desktop built with Rust + Tauri v2",
   "license": "Apache-2.0",

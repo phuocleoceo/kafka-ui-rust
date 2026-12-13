@@ -1,36 +1,43 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  AlertTriangle,
+  Bookmark,
   CheckCircle2,
   Copy,
   Download,
+  FlaskConical,
   GitCompare,
   Pause,
   Play,
   Repeat,
   Send,
   Square,
-  FlaskConical,
-  AlertTriangle,
+  X,
 } from "lucide-react";
 import {
   api,
   extractErrorMessage,
-  formatJsonLossless,
   type ClusterProfileView,
   type FilterMode,
   type KafkaMessageDto,
   type PollingMode,
+  type WorkspaceData,
 } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
+import { useEscapeKey } from "@/hooks/useModalDismiss";
+import { t } from "@/i18n";
 import { ProduceModal } from "./ProduceModal";
 import { DiffMessagesModal } from "./DiffMessagesModal";
+import { JsonPayloadViewer } from "./JsonPayloadViewer";
 
 interface Props {
   clusterView: ClusterProfileView;
   allClusters: ClusterProfileView[];
   topicName: string;
   partitionCount: number;
+  workspace?: WorkspaceData;
+  onUpdateWorkspace?: (next: WorkspaceData) => Promise<void> | void;
 }
 
 const MAX_RING_BUFFER = 5000;
@@ -40,9 +47,12 @@ export const MessageBrowserView: React.FC<Props> = ({
   allClusters,
   topicName,
   partitionCount,
+  workspace,
+  onUpdateWorkspace,
 }) => {
   const cluster = clusterView.profile;
   const showToast = useAppStore((s) => s.showToast);
+  const locale = useAppStore((s) => s.locale);
   const diffMessages = useAppStore((s) => s.diffMessages);
   const setDiffSlot = useAppStore((s) => s.setDiffSlot);
 
@@ -78,9 +88,15 @@ export const MessageBrowserView: React.FC<Props> = ({
   const [replayOpen, setReplayOpen] = useState(false);
   const [replayTargetCluster, setReplayTargetCluster] = useState(cluster.id);
   const [replayTargetTopic, setReplayTargetTopic] = useState(topicName);
+  const [drawerWidth, setDrawerWidth] = useState(460);
+  const [resizingDrawer, setResizingDrawer] = useState(false);
+  const [savingFilter, setSavingFilter] = useState(false);
+  const [filterNameInput, setFilterNameInput] = useState("");
 
   const streamIdRef = useRef<string | null>(null);
   const listParentRef = useRef<HTMLDivElement>(null);
+
+  useEscapeKey(replayOpen, () => setReplayOpen(false));
 
   const rowVirtualizer = useVirtualizer({
     count: messages.length,
@@ -88,6 +104,111 @@ export const MessageBrowserView: React.FC<Props> = ({
     estimateSize: () => 34,
     overscan: 15,
   });
+
+  useEffect(() => {
+    if (!resizingDrawer) return;
+    const handleMouseMove = (e: MouseEvent) => {
+      const maxWidth = Math.max(420, window.innerWidth - 320);
+      const next = Math.min(maxWidth, Math.max(320, window.innerWidth - e.clientX));
+      setDrawerWidth(Math.round(next));
+    };
+    const handleMouseUp = () => setResizingDrawer(false);
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      document.body.style.cursor = "";
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [resizingDrawer]);
+
+  useEffect(() => {
+    if (messages.length === 0 || produceOpen || diffOpen || replayOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const currentIdx = selectedMsg
+          ? messages.findIndex(
+              (m) => m.partition === selectedMsg.partition && m.offset === selectedMsg.offset
+            )
+          : -1;
+        const nextIdx =
+          e.key === "ArrowDown"
+            ? currentIdx < 0
+              ? 0
+              : Math.min(messages.length - 1, currentIdx + 1)
+            : currentIdx < 0
+            ? 0
+            : Math.max(0, currentIdx - 1);
+        const nextMsg = messages[nextIdx];
+        if (nextMsg) {
+          setSelectedMsg(nextMsg);
+          rowVirtualizer.scrollToIndex(nextIdx, { align: "auto" });
+        }
+      } else if (e.key === "Escape" && selectedMsg) {
+        e.preventDefault();
+        setSelectedMsg(null);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [messages, selectedMsg, produceOpen, diffOpen, replayOpen, rowVirtualizer]);
+
+  const savedFilters = (workspace?.savedFilters ?? []).filter(
+    (f) => f.clusterId === cluster.id && (!f.topic || f.topic === topicName)
+  );
+
+  const handleSaveFilter = async () => {
+    const name = filterNameInput.trim();
+    if (!name || !filterExpr.trim() || !onUpdateWorkspace) return;
+    const entry = {
+      id: `filter-${Date.now()}`,
+      clusterId: cluster.id,
+      topic: topicName,
+      name,
+      filterType: filterMode,
+      expression: filterExpr,
+    };
+    try {
+      await onUpdateWorkspace({
+        pinnedTopics: workspace?.pinnedTopics ?? {},
+        savedFilters: [...(workspace?.savedFilters ?? []), entry],
+        savedPayloads: workspace?.savedPayloads ?? [],
+      });
+      setFilterNameInput("");
+      setSavingFilter(false);
+      showToast("success", `Saved filter '${name}'`);
+    } catch (e) {
+      showToast("error", "Failed to save filter", extractErrorMessage(e).message);
+    }
+  };
+
+  const handleDeleteSavedFilter = async (id: string) => {
+    if (!onUpdateWorkspace) return;
+    try {
+      await onUpdateWorkspace({
+        pinnedTopics: workspace?.pinnedTopics ?? {},
+        savedFilters: (workspace?.savedFilters ?? []).filter((f) => f.id !== id),
+        savedPayloads: workspace?.savedPayloads ?? [],
+      });
+    } catch (e) {
+      showToast("error", "Failed to delete filter", extractErrorMessage(e).message);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -421,6 +542,48 @@ export const MessageBrowserView: React.FC<Props> = ({
           <FlaskConical className="h-3 w-3" /> Test Filter
         </button>
 
+        {onUpdateWorkspace &&
+          (!savingFilter ? (
+            <button
+              type="button"
+              onClick={() => setSavingFilter(true)}
+              disabled={!filterExpr.trim()}
+              title={t(locale, "saveFilter")}
+              className="flex items-center gap-1 rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+            >
+              <Bookmark className="h-3 w-3" /> {t(locale, "saveFilter")}
+            </button>
+          ) : (
+            <div className="flex items-center gap-1">
+              <input
+                value={filterNameInput}
+                onChange={(e) => setFilterNameInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleSaveFilter()}
+                placeholder={t(locale, "filterNamePlaceholder")}
+                autoFocus
+                className="w-32 rounded border border-border bg-background px-2 py-1 text-xs outline-none focus:border-primary"
+              />
+              <button
+                type="button"
+                disabled={!filterNameInput.trim()}
+                onClick={handleSaveFilter}
+                className="rounded bg-primary px-2 py-1 font-medium text-primary-foreground disabled:opacity-40"
+              >
+                {t(locale, "save")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSavingFilter(false);
+                  setFilterNameInput("");
+                }}
+                className="rounded border border-border px-1.5 py-1 hover:bg-muted"
+              >
+                {t(locale, "cancel")}
+              </button>
+            </div>
+          ))}
+
         <button
           disabled={!diffMessages[0] && !diffMessages[1]}
           onClick={() => setDiffOpen(true)}
@@ -443,6 +606,51 @@ export const MessageBrowserView: React.FC<Props> = ({
           ))}
         </div>
       </div>
+
+      {savedFilters.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-border/70 bg-card/30 px-4 py-1 text-[11px]">
+          <span className="flex items-center gap-1 text-muted-foreground">
+            <Bookmark className="h-3 w-3 text-primary" /> {t(locale, "savedFilters")}:
+          </span>
+          {savedFilters.map((sf) => (
+            <div
+              key={sf.id}
+              className="inline-flex items-center rounded border border-border bg-background text-[11px]"
+            >
+              <button
+                type="button"
+                title={`${sf.filterType}: ${sf.expression}`}
+                onClick={() => {
+                  if (
+                    sf.filterType === "substring" ||
+                    sf.filterType === "regex" ||
+                    sf.filterType === "cel"
+                  ) {
+                    setFilterMode(sf.filterType);
+                  }
+                  setFilterExpr(sf.expression);
+                }}
+                className="px-2 py-0.5 hover:bg-muted"
+              >
+                <span className="mr-1 font-mono text-[10px] uppercase text-muted-foreground">
+                  {sf.filterType}
+                </span>
+                {sf.name}
+              </button>
+              {onUpdateWorkspace && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteSavedFilter(sf.id)}
+                  aria-label={`Delete filter ${sf.name}`}
+                  className="border-l border-border px-1 py-0.5 text-muted-foreground hover:bg-rose-500/15 hover:text-rose-400"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {testFilterMsg && (
         <div className="border-b border-border bg-muted/40 px-4 py-1 text-[11px] flex items-center justify-between">
@@ -544,13 +752,34 @@ export const MessageBrowserView: React.FC<Props> = ({
 
         {/* Detail Inspector */}
         {selectedMsg && (
-          <div className="flex w-[44%] shrink-0 flex-col border-l border-border bg-card/50 overflow-hidden">
+          <div
+            style={{ width: `${drawerWidth}px` }}
+            className="relative flex shrink-0 flex-col border-l border-border bg-card/50 overflow-hidden"
+          >
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize detail inspector"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setResizingDrawer(true);
+              }}
+              className={`absolute inset-y-0 left-0 z-10 w-1 cursor-col-resize transition-colors hover:bg-primary/50 ${
+                resizingDrawer ? "bg-primary/60" : "bg-transparent"
+              }`}
+            />
             <div className="flex items-center justify-between border-b border-border px-3 py-2">
-              <span className="font-mono font-semibold">
-                P{selectedMsg.partition} @ {selectedMsg.offset}
-              </span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-mono font-semibold truncate">
+                  P{selectedMsg.partition} @ {selectedMsg.offset}
+                </span>
+                <span className="hidden xl:inline text-[10px] text-muted-foreground">
+                  {t(locale, "keyboardNavHint")}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
+                  type="button"
                   onClick={() => {
                     setDiffSlot(0, selectedMsg);
                     showToast("info", "Set as Diff Left (A)");
@@ -560,6 +789,7 @@ export const MessageBrowserView: React.FC<Props> = ({
                   Diff A
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     setDiffSlot(1, selectedMsg);
                     setDiffOpen(true);
@@ -569,19 +799,31 @@ export const MessageBrowserView: React.FC<Props> = ({
                   Diff B
                 </button>
                 <button
+                  type="button"
                   onClick={() => setReplayOpen(true)}
                   className="flex items-center gap-1 rounded border border-border px-1.5 py-0.5 hover:bg-muted"
                 >
                   <Repeat className="h-3 w-3" /> Replay
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     navigator.clipboard?.writeText(selectedMsg.value ?? "");
                     showToast("success", "Copied value to clipboard");
                   }}
+                  title={t(locale, "copyValue")}
                   className="rounded border border-border p-1 hover:bg-muted"
                 >
                   <Copy className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMsg(null)}
+                  title="Close inspector (Esc)"
+                  aria-label="Close detail inspector"
+                  className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
@@ -620,13 +862,10 @@ export const MessageBrowserView: React.FC<Props> = ({
                     </button>
                   )}
                 </div>
-                <pre className="max-h-80 overflow-auto rounded border border-border bg-background p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all">
-                  {selectedMsg.value === null || selectedMsg.value === undefined
-                    ? "null (Tombstone)"
-                    : selectedMsg.valueFormat === "json"
-                    ? formatJsonLossless(selectedMsg.value)
-                    : selectedMsg.value}
-                </pre>
+                <JsonPayloadViewer
+                  raw={selectedMsg.value}
+                  isJsonHint={selectedMsg.valueFormat === "json"}
+                />
               </div>
 
               <div>
@@ -666,6 +905,8 @@ export const MessageBrowserView: React.FC<Props> = ({
         clusterId={cluster.id}
         topicName={topicName}
         partitionCount={partitionCount}
+        workspace={workspace}
+        onUpdateWorkspace={onUpdateWorkspace}
         onClose={() => setProduceOpen(false)}
         onProduced={() => runBrowse(null)}
       />
@@ -678,8 +919,14 @@ export const MessageBrowserView: React.FC<Props> = ({
       />
 
       {replayOpen && selectedMsg && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="w-full max-w-md rounded-xl border border-border bg-card p-5 space-y-3 shadow-2xl">
+        <div
+          onClick={() => setReplayOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-xl border border-border bg-card p-5 space-y-3 shadow-2xl"
+          >
             <h3 className="text-sm font-semibold">Replay Message</h3>
             <p className="text-muted-foreground">
               Copies key, value, and headers to the target cluster/topic. Target cluster Production Guard applies.

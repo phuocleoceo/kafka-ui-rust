@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, FileJson, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { api, extractErrorMessage, formatJsonLossless, type ClusterProfileView } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
+import { useEscapeKey } from "@/hooks/useModalDismiss";
 import { ConfirmDangerDialog } from "@/components/layout/ConfirmDangerDialog";
 
 interface Props {
@@ -34,6 +35,8 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
   );
   const [sampleOutput, setSampleOutput] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+
+  useEscapeKey(registerOpen, () => setRegisterOpen(false));
 
   const configured = Boolean(cluster.schemaRegistry?.urls.length);
 
@@ -261,8 +264,14 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
       </div>
 
       {registerOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65">
-          <div className="w-full max-w-xl rounded-xl border border-border bg-card p-5 space-y-3 shadow-2xl">
+        <div
+          onClick={() => setRegisterOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl rounded-xl border border-border bg-card p-5 space-y-3 shadow-2xl"
+          >
             <h3 className="text-sm font-semibold">Register Schema</h3>
             <div className="grid grid-cols-3 gap-2">
               <input

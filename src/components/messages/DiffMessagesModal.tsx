@@ -1,6 +1,7 @@
 import React from "react";
 import { X } from "lucide-react";
 import { formatJsonLossless, type KafkaMessageDto } from "@/bindings";
+import { useEscapeKey } from "@/hooks/useModalDismiss";
 
 interface Props {
   open: boolean;
@@ -10,6 +11,8 @@ interface Props {
 }
 
 export const DiffMessagesModal: React.FC<Props> = ({ open, left, right, onClose }) => {
+  useEscapeKey(open, onClose);
+
   if (!open) return null;
 
   const leftLines = (left?.value ? formatJsonLossless(left.value) : "null").split("\n");
@@ -17,8 +20,14 @@ export const DiffMessagesModal: React.FC<Props> = ({ open, left, right, onClose 
   const maxLen = Math.max(leftLines.length, rightLines.length);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs">
-      <div className="flex max-h-[85vh] w-full max-w-5xl flex-col rounded-xl border border-border bg-card shadow-2xl">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[85vh] w-full max-w-5xl flex-col rounded-xl border border-border bg-card shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-border px-5 py-3">
           <h3 className="text-sm font-semibold">Side-by-Side Message Diff</h3>
           <button onClick={onClose} className="rounded p-1 hover:bg-muted">

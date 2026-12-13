@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { AlertTriangle } from "lucide-react";
+import { useEscapeKey } from "@/hooks/useModalDismiss";
 
 interface Props {
   open: boolean;
@@ -27,6 +28,14 @@ export const ConfirmDangerDialog: React.FC<Props> = ({
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const handleCancel = () => {
+    if (busy) return;
+    setTyped("");
+    onCancel();
+  };
+
+  useEscapeKey(open, handleCancel);
+
   if (!open) return null;
 
   const matched = typed === confirmTarget;
@@ -43,8 +52,14 @@ export const ConfirmDangerDialog: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs">
-      <div className="w-full max-w-md rounded-lg border border-rose-500/40 bg-card p-5 shadow-2xl">
+    <div
+      onClick={handleCancel}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-lg border border-rose-500/40 bg-card p-5 shadow-2xl"
+      >
         <div className="flex items-start gap-3">
           <div className="rounded-md bg-rose-500/15 p-2 text-rose-400">
             <AlertTriangle className="h-5 w-5" />

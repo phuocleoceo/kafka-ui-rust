@@ -8,7 +8,9 @@ import {
   type ResetOffsetsResult,
 } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
+import { useEscapeKey } from "@/hooks/useModalDismiss";
 import { ConfirmDangerDialog } from "@/components/layout/ConfirmDangerDialog";
+import { SkeletonBlock } from "@/components/ui/Skeleton";
 
 interface Props {
   clusterView: ClusterProfileView;
@@ -40,6 +42,8 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
   >("EARLIEST");
   const [resetArg, setResetArg] = useState("");
   const [dryRunResult, setDryRunResult] = useState<ResetOffsetsResult | null>(null);
+
+  useEscapeKey(resetOpen, () => setResetOpen(false));
 
   const groupsQ = useQuery({
     queryKey: ["consumer-groups", cluster.id],
@@ -141,7 +145,11 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
             Select a consumer group to inspect partition lag, members, and reset offsets.
           </div>
         ) : detailQ.isLoading ? (
-          <div className="text-muted-foreground">Loading consumer group details...</div>
+          <div className="space-y-4">
+            <SkeletonBlock className="h-6 w-56" />
+            <SkeletonBlock className="h-4 w-80" />
+            <SkeletonBlock className="h-36 w-full" />
+          </div>
         ) : detailQ.data ? (
           <div className="space-y-5">
             <div className="flex items-center justify-between">
@@ -250,8 +258,14 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
 
       {/* Reset Offsets Modal with Mandatory Dry-Run Preview */}
       {resetOpen && selectedGroup && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65">
-          <div className="w-full max-w-2xl rounded-xl border border-border bg-card p-5 space-y-4 shadow-2xl">
+        <div
+          onClick={() => setResetOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-xl border border-border bg-card p-5 space-y-4 shadow-2xl"
+          >
             <h3 className="text-sm font-semibold">
               Reset Offsets — <code className="font-mono">{selectedGroup}</code>
             </h3>

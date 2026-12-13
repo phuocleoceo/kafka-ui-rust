@@ -6,6 +6,7 @@ import {
   FileJson,
   HardDrive,
   Lock,
+  PanelLeft,
   Plug,
   RotateCcw,
   Server,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import type { ClusterProfileView } from "@/bindings";
 import { useAppStore, type TabViewKind } from "@/stores/appStore";
+import { useEscapeKey } from "@/hooks/useModalDismiss";
 
 interface Props {
   clusters: ClusterProfileView[];
@@ -34,6 +36,11 @@ export const CommandPalette: React.FC<Props> = ({ clusters, onOpenAddCluster }) 
   const zoomIn = useAppStore((s) => s.zoomIn);
   const zoomOut = useAppStore((s) => s.zoomOut);
   const resetZoom = useAppStore((s) => s.resetZoom);
+  const toggleSidebar = useAppStore((s) => s.toggleSidebar);
+  const reopenClosedTab = useAppStore((s) => s.reopenClosedTab);
+  const closedTabsCount = useAppStore((s) => s.closedTabs.length);
+
+  useEscapeKey(open, () => setOpen(false));
 
   if (!open) return null;
 
@@ -157,13 +164,33 @@ export const CommandPalette: React.FC<Props> = ({ clusters, onOpenAddCluster }) 
               </Command.Item>
               <Command.Item
                 onSelect={() => {
-                  setTheme(theme === "dark" ? "light" : "dark");
+                  setTheme(theme === "dark" ? "light" : "dark", { persist: true });
                   setOpen(false);
                 }}
                 className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-muted"
               >
                 Toggle Theme ({theme === "dark" ? "Switch to Light" : "Switch to Dark"})
               </Command.Item>
+              <Command.Item
+                onSelect={() => {
+                  toggleSidebar();
+                  setOpen(false);
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-muted"
+              >
+                <PanelLeft className="h-3.5 w-3.5" /> Toggle Sidebar (⌘/Ctrl + B)
+              </Command.Item>
+              {closedTabsCount > 0 && (
+                <Command.Item
+                  onSelect={() => {
+                    reopenClosedTab();
+                    setOpen(false);
+                  }}
+                  className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-muted"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Reopen Last Closed Tab (⌘/Ctrl + Shift + T)
+                </Command.Item>
+              )}
               <Command.Item
                 onSelect={() => {
                   zoomIn();

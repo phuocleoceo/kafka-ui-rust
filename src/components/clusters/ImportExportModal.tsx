@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Download, Upload, X, AlertTriangle } from "lucide-react";
 import { api, extractErrorMessage } from "@/bindings";
+import { useEscapeKey } from "@/hooks/useModalDismiss";
 
 interface Props {
   open: boolean;
@@ -15,6 +16,8 @@ export const ImportExportModal: React.FC<Props> = ({ open, onClose, onImported }
   const [exportedYaml, setExportedYaml] = useState("");
   const [warnings, setWarnings] = useState<string[]>([]);
   const [status, setStatus] = useState<string | null>(null);
+
+  useEscapeKey(open, onClose);
 
   if (!open) return null;
 
@@ -37,8 +40,14 @@ export const ImportExportModal: React.FC<Props> = ({ open, onClose, onImported }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs">
-      <div className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl border border-border bg-card shadow-2xl">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl border border-border bg-card shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
           <h2 className="text-sm font-semibold">Import / Export Cluster Profiles</h2>
           <button onClick={onClose} className="rounded p-1 hover:bg-muted">

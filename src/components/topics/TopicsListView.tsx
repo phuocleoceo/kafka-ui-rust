@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Plus, RefreshCw, Search, Star, AlertTriangle } from "lucide-react";
+import { AlertTriangle, Plus, RefreshCw, Search, Star, X } from "lucide-react";
 import { api, extractErrorMessage, type ClusterProfileView, type WorkspaceData } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
+import { useEscapeKey } from "@/hooks/useModalDismiss";
+import { TableSkeletonRows } from "@/components/ui/Skeleton";
 import { t } from "@/i18n";
 
 interface Props {
@@ -22,6 +24,7 @@ export const TopicsListView: React.FC<Props> = ({
   const locale = useAppStore((s) => s.locale);
 
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [includeInternal, setIncludeInternal] = useState(false);
   const [sortBy, setSortBy] = useState<"name" | "partitions" | "messages">("name");
   const [createOpen, setCreateOpen] = useState(false);
@@ -31,9 +34,18 @@ export const TopicsListView: React.FC<Props> = ({
   const [newPolicy, setNewPolicy] = useState("delete");
   const [newRetentionMs, setNewRetentionMs] = useState("604800000");
 
+  useEscapeKey(createOpen, () => setCreateOpen(false));
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const topicsQ = useQuery({
-    queryKey: ["topics", cluster.id, search, includeInternal],
-    queryFn: () => api.listTopics(cluster.id, search || undefined, includeInternal),
+    queryKey: ["topics", cluster.id, debouncedSearch, includeInternal],
+    queryFn: () => api.listTopics(cluster.id, debouncedSearch || undefined, includeInternal),
   });
 
   const pinned = useMemo(
@@ -101,16 +113,30 @@ export const TopicsListView: React.FC<Props> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t(locale, "searchTopics")}
-              className="w-72 rounded-md border border-border bg-background pl-8 pr-3 py-1.5 text-xs outline-none focus:border-primary"
+              className="w-72 rounded-md border border-border bg-background pl-8 pr-7 py-1.5 text-xs outline-none focus:border-primary"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setDebouncedSearch("");
+                }}
+                aria-label={t(locale, "clearFilter")}
+                title={t(locale, "clearFilter")}
+                className="absolute right-1.5 top-1.5 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
             <input
               type="checkbox"
               checked={includeInternal}
               onChange={(e) => setIncludeInternal(e.target.checked)}
             />
-            Internal topics
+            {t(locale, "internalTopics")}
           </label>
           <select
             value={sortBy}
@@ -129,15 +155,15 @@ export const TopicsListView: React.FC<Props> = ({
             className="flex items-center gap-1 rounded border border-border px-2.5 py-1.5 text-xs hover:bg-muted"
           >
             <RefreshCw className={`h-3 w-3 ${topicsQ.isFetching ? "animate-spin" : ""}`} />
-            Refresh
+            {t(locale, "refresh")}
           </button>
           <button
             disabled={cluster.readOnly}
-            title={cluster.readOnly ? "Read-Only cluster" : "Create Topic"}
+            title={cluster.readOnly ? "Read-Only cluster" : t(locale, "createTopic")}
             onClick={() => setCreateOpen(true)}
             className="flex items-center gap-1 rounded bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-40"
           >
-            <Plus className="h-3.5 w-3.5" /> Create Topic
+            <Plus className="h-3.5 w-3.5" /> {t(locale, "createTopic")}
           </button>
         </div>
       </div>
@@ -163,7 +189,28 @@ export const TopicsListView: React.FC<Props> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-border/50">
-            {sortedTopics.map((topic) => (
+            {topicsQ.isLoading ? (
+              <TableSkeletonRows columns={6} rows={8} />
+            ) : sortedTopics.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="py-12 text-center text-muted-foreground">
+                  <p>{t(locale, "noTopicsFound")}</p>
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearch("");
+                        setDebouncedSearch("");
+                      }}
+                      className="mt-2 rounded border border-border px-2.5 py-1 text-xs text-foreground hover:bg-muted"
+                    >
+                      {t(locale, "clearFilter")}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ) : (
+              sortedTopics.map((topic) => (
               <tr
                 key={topic.name}
                 onClick={() =>
@@ -217,14 +264,21 @@ export const TopicsListView: React.FC<Props> = ({
                   )}
                 </td>
               </tr>
-            ))}
+              ))
+            )}
           </tbody>
         </table>
       </div>
 
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-2xl space-y-3 text-xs">
+        <div
+          onClick={() => setCreateOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-2xl space-y-3 text-xs"
+          >
             <h3 className="text-sm font-semibold">Create Topic</h3>
             <div>
               <label className="text-muted-foreground">Topic Name</label>

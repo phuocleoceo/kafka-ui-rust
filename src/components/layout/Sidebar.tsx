@@ -1,10 +1,13 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Activity,
+  Copy,
   Database,
   FileJson,
   History,
   Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plug,
   Plus,
@@ -12,13 +15,17 @@ import {
   Settings,
   Shield,
   Terminal,
+  Trash2,
   Upload,
   Users,
-  Copy,
-  Trash2,
 } from "lucide-react";
 import type { ClusterProfileView } from "@/bindings";
-import { envBadgeClass, envBarClass, useAppStore, type TabViewKind } from "@/stores/appStore";
+import {
+  envBadgeClass,
+  envBarClass,
+  useAppStore,
+  type TabViewKind,
+} from "@/stores/appStore";
 import { t } from "@/i18n";
 
 interface Props {
@@ -38,10 +45,41 @@ export const Sidebar: React.FC<Props> = ({
   onDeleteCluster,
   onImportExport,
 }) => {
+  const tabs = useAppStore((s) => s.tabs);
+  const activeTabId = useAppStore((s) => s.activeTabId);
   const activeClusterId = useAppStore((s) => s.activeClusterId);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const sidebarWidth = useAppStore((s) => s.sidebarWidth);
   const setActiveCluster = useAppStore((s) => s.setActiveCluster);
   const openTab = useAppStore((s) => s.openTab);
+  const toggleSidebar = useAppStore((s) => s.toggleSidebar);
+  const setSidebarWidth = useAppStore((s) => s.setSidebarWidth);
   const locale = useAppStore((s) => s.locale);
+
+  const [resizing, setResizing] = useState(false);
+
+  const activeTab = tabs.find((tb) => tb.id === activeTabId) ?? null;
+
+  useEffect(() => {
+    if (!resizing) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      setSidebarWidth(e.clientX);
+    };
+    const handleMouseUp = () => {
+      setResizing(false);
+    };
+
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+
+    return () => {
+      document.body.style.cursor = "";
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [resizing, setSidebarWidth]);
 
   const navItems: { kind: TabViewKind; labelKey: string; icon: React.ReactNode }[] = [
     { kind: "overview", labelKey: "overview", icon: <Activity className="h-3.5 w-3.5" /> },
@@ -54,18 +92,129 @@ export const Sidebar: React.FC<Props> = ({
     { kind: "ecosystem", labelKey: "ecosystem", icon: <Terminal className="h-3.5 w-3.5" /> },
   ];
 
+  if (sidebarCollapsed) {
+    return (
+      <aside className="flex h-full w-12 shrink-0 flex-col items-center border-r border-border bg-card py-2 select-none">
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          title={t(locale, "expandSidebar")}
+          aria-label={t(locale, "expandSidebar")}
+          className="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <PanelLeftOpen className="h-4 w-4" />
+        </button>
+
+        <button
+          type="button"
+          title={t(locale, "addCluster")}
+          aria-label={t(locale, "addCluster")}
+          onClick={onAddCluster}
+          className="mt-2 rounded bg-primary/15 p-1.5 text-primary hover:bg-primary/25"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+
+        <div className="my-2 w-6 border-t border-border" />
+
+        <div className="flex flex-1 flex-col items-center gap-1.5 overflow-y-auto py-1">
+          {clusters.map((view) => {
+            const c = view.profile;
+            const isSelected = c.id === activeClusterId;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                title={`${c.name} (${c.environment.toUpperCase()})`}
+                onClick={() => {
+                  setActiveCluster(c.id);
+                  openTab({
+                    clusterId: c.id,
+                    clusterName: c.name,
+                    environment: c.environment,
+                    kind: "overview",
+                    title: t(locale, "overview"),
+                  });
+                }}
+                className={`relative flex h-8 w-8 items-center justify-center rounded-md border text-[11px] font-semibold uppercase transition-colors ${
+                  isSelected
+                    ? "border-primary/50 bg-primary/15 text-primary"
+                    : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground"
+                }`}
+              >
+                {c.name.slice(0, 2)}
+                <span
+                  className={`absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full ${envBarClass[c.environment]}`}
+                />
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-auto flex flex-col items-center gap-1 border-t border-border pt-2">
+          <button
+            type="button"
+            title={t(locale, "activityLog")}
+            aria-label={t(locale, "activityLog")}
+            onClick={() =>
+              openTab({
+                clusterId: "__global__",
+                clusterName: "App",
+                environment: "local",
+                kind: "activity",
+                title: t(locale, "activityLog"),
+              })
+            }
+            className={`rounded p-1.5 transition-colors ${
+              activeTab?.kind === "activity"
+                ? "bg-primary/15 text-primary"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground"
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title={t(locale, "settings")}
+            aria-label={t(locale, "settings")}
+            onClick={() =>
+              openTab({
+                clusterId: "__global__",
+                clusterName: "App",
+                environment: "local",
+                kind: "settings",
+                title: t(locale, "settings"),
+              })
+            }
+            className={`rounded p-1.5 transition-colors ${
+              activeTab?.kind === "settings"
+                ? "bg-primary/15 text-primary"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground"
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </aside>
+    );
+  }
+
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-border bg-card select-none">
+    <aside
+      style={{ width: `${sidebarWidth}px` }}
+      className="relative flex h-full shrink-0 flex-col border-r border-border bg-card select-none"
+    >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
-        <div className="flex items-center gap-2 font-semibold tracking-tight">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-primary text-xs font-bold text-primary-foreground">
+        <div className="flex items-center gap-2 font-semibold tracking-tight min-w-0">
+          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary text-xs font-bold text-primary-foreground">
             K
           </div>
-          <span>Kafka UI</span>
+          <span className="truncate">Kafka UI</span>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0">
           <button
+            type="button"
             title={t(locale, "importClusters")}
             onClick={onImportExport}
             className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -73,11 +222,21 @@ export const Sidebar: React.FC<Props> = ({
             <Upload className="h-3.5 w-3.5" />
           </button>
           <button
+            type="button"
             title={t(locale, "addCluster")}
             onClick={onAddCluster}
             className="rounded bg-primary/15 p-1 text-primary hover:bg-primary/25"
           >
             <Plus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title={t(locale, "collapseSidebar")}
+            aria-label={t(locale, "collapseSidebar")}
+            onClick={toggleSidebar}
+            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <PanelLeftClose className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
@@ -92,6 +251,7 @@ export const Sidebar: React.FC<Props> = ({
           <div className="rounded-md border border-dashed border-border p-3 text-center text-xs text-muted-foreground">
             <p>No clusters configured.</p>
             <button
+              type="button"
               onClick={onAddCluster}
               className="mt-2 rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
             >
@@ -143,6 +303,7 @@ export const Sidebar: React.FC<Props> = ({
                 <div className="border-t border-border/60 px-1.5 py-1">
                   <div className="flex items-center justify-end gap-1 pb-1">
                     <button
+                      type="button"
                       title="Edit Cluster"
                       onClick={() => onEditCluster(view)}
                       className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -150,6 +311,7 @@ export const Sidebar: React.FC<Props> = ({
                       <Pencil className="h-3 w-3" />
                     </button>
                     <button
+                      type="button"
                       title="Duplicate Cluster"
                       onClick={() => onDuplicateCluster(c.id)}
                       className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -157,6 +319,7 @@ export const Sidebar: React.FC<Props> = ({
                       <Copy className="h-3 w-3" />
                     </button>
                     <button
+                      type="button"
                       title="Delete Cluster"
                       onClick={() => onDeleteCluster(view)}
                       className="rounded p-1 text-muted-foreground hover:bg-rose-500/20 hover:text-rose-400"
@@ -165,24 +328,35 @@ export const Sidebar: React.FC<Props> = ({
                     </button>
                   </div>
                   <div className="space-y-0.5">
-                    {navItems.map((item) => (
-                      <button
-                        key={item.kind}
-                        onClick={() =>
-                          openTab({
-                            clusterId: c.id,
-                            clusterName: c.name,
-                            environment: c.environment,
-                            kind: item.kind,
-                            title: t(locale, item.labelKey),
-                          })
-                        }
-                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-                      >
-                        {item.icon}
-                        <span>{t(locale, item.labelKey)}</span>
-                      </button>
-                    ))}
+                    {navItems.map((item) => {
+                      const isNavActive =
+                        activeTab?.clusterId === c.id &&
+                        (activeTab.kind === item.kind ||
+                          (item.kind === "topics" && activeTab.kind === "topic_detail"));
+                      return (
+                        <button
+                          key={item.kind}
+                          type="button"
+                          onClick={() =>
+                            openTab({
+                              clusterId: c.id,
+                              clusterName: c.name,
+                              environment: c.environment,
+                              kind: item.kind,
+                              title: t(locale, item.labelKey),
+                            })
+                          }
+                          className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors ${
+                            isNavActive
+                              ? "bg-primary/15 font-medium text-primary"
+                              : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                          }`}
+                        >
+                          {item.icon}
+                          <span className="truncate">{t(locale, item.labelKey)}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -194,6 +368,7 @@ export const Sidebar: React.FC<Props> = ({
       {/* Footer global tools */}
       <div className="border-t border-border p-2 space-y-1">
         <button
+          type="button"
           onClick={() =>
             openTab({
               clusterId: "__global__",
@@ -203,11 +378,16 @@ export const Sidebar: React.FC<Props> = ({
               title: t(locale, "activityLog"),
             })
           }
-          className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+          className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs transition-colors ${
+            activeTab?.kind === "activity"
+              ? "bg-primary/15 font-medium text-primary"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground"
+          }`}
         >
           <History className="h-3.5 w-3.5" /> {t(locale, "activityLog")}
         </button>
         <button
+          type="button"
           onClick={() =>
             openTab({
               clusterId: "__global__",
@@ -217,11 +397,29 @@ export const Sidebar: React.FC<Props> = ({
               title: t(locale, "settings"),
             })
           }
-          className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+          className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs transition-colors ${
+            activeTab?.kind === "settings"
+              ? "bg-primary/15 font-medium text-primary"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground"
+          }`}
         >
           <Settings className="h-3.5 w-3.5" /> {t(locale, "settings")}
         </button>
       </div>
+
+      {/* Resize handle */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          setResizing(true);
+        }}
+        className={`absolute inset-y-0 right-0 w-1 cursor-col-resize transition-colors hover:bg-primary/50 ${
+          resizing ? "bg-primary/60" : "bg-transparent"
+        }`}
+      />
     </aside>
   );
 };

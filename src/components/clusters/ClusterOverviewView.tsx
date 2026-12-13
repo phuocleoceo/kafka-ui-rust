@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { api, extractErrorMessage, type ClusterProfileView } from "@/bindings";
 import { envBadgeClass, useAppStore } from "@/stores/appStore";
+import { CardSkeletonGrid } from "@/components/ui/Skeleton";
 
 interface Props {
   clusterView: ClusterProfileView;
@@ -59,7 +60,7 @@ export const ClusterOverviewView: React.FC<Props> = ({ clusterView }) => {
         </button>
       </div>
 
-      {isLoading && <div className="text-xs text-muted-foreground">Connecting to Kafka cluster...</div>}
+      {isLoading && <CardSkeletonGrid count={4} />}
 
       {error && (
         <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-4 text-xs">

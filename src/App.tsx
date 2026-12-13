@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useHotkeys } from "react-hotkeys-hook";
-import { Database, Plus, Upload } from "lucide-react";
-import { api, extractErrorMessage, type ClusterProfileView } from "@/bindings";
+import { Database, Lock, Plus, ShieldAlert, Upload } from "lucide-react";
+import {
+  api,
+  extractErrorMessage,
+  type ClusterProfileView,
+  type WorkspaceData,
+} from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
 import { t } from "@/i18n";
 import { Sidebar } from "@/components/layout/Sidebar";
@@ -11,6 +16,7 @@ import { StatusBar } from "@/components/layout/StatusBar";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { ShortcutsModal } from "@/components/layout/ShortcutsModal";
 import { ConfirmDangerDialog } from "@/components/layout/ConfirmDangerDialog";
+import { ToastStack } from "@/components/layout/ToastStack";
 import { ClusterOverviewView } from "@/components/clusters/ClusterOverviewView";
 import { ClusterFormModal } from "@/components/clusters/ClusterFormModal";
 import { ImportExportModal } from "@/components/clusters/ImportExportModal";
@@ -30,10 +36,10 @@ export const App: React.FC = () => {
   const activeTabId = useAppStore((s) => s.activeTabId);
   const activeClusterId = useAppStore((s) => s.activeClusterId);
   const closeTab = useAppStore((s) => s.closeTab);
+  const toggleSidebar = useAppStore((s) => s.toggleSidebar);
+  const reopenClosedTab = useAppStore((s) => s.reopenClosedTab);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
-  const toast = useAppStore((s) => s.toast);
-  const clearToast = useAppStore((s) => s.clearToast);
   const showToast = useAppStore((s) => s.showToast);
   const locale = useAppStore((s) => s.locale);
 
@@ -41,6 +47,7 @@ export const App: React.FC = () => {
   const [editingCluster, setEditingCluster] = useState<ClusterProfileView | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [deleteClusterTarget, setDeleteClusterTarget] = useState<ClusterProfileView | null>(null);
+  const [lockingProd, setLockingProd] = useState(false);
 
   const clustersQ = useQuery({
     queryKey: ["clusters"],
@@ -75,31 +82,17 @@ export const App: React.FC = () => {
       closeTab(activeTabId);
     }
   });
+  useHotkeys("meta+b, ctrl+b", (e) => {
+    e.preventDefault();
+    toggleSidebar();
+  });
+  useHotkeys("meta+shift+t, ctrl+shift+t", (e) => {
+    e.preventDefault();
+    reopenClosedTab();
+  });
   useHotkeys("shift+/", () => setShortcutsOpen(true));
 
-  // Hydrate persisted theme, locale, and UI zoom on startup
-  useEffect(() => {
-    const initialZoom = useAppStore.getState().uiZoom;
-    useAppStore.getState().setUiZoom(initialZoom, { persist: false });
-
-    api
-      .getAppSettings()
-      .then((loaded) => {
-        const store = useAppStore.getState();
-        if (loaded.theme === "dark" || loaded.theme === "light") {
-          store.setTheme(loaded.theme);
-        }
-        if (loaded.locale === "en" || loaded.locale === "vi") {
-          store.setLocale(loaded.locale);
-        }
-        if (typeof loaded.uiZoom === "number") {
-          store.setUiZoom(loaded.uiZoom, { persist: false });
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  // Global UI zoom hotkeys (Cmd/Ctrl + =/+, -, 0) and Cmd/Ctrl + mouse wheel
+  // Global UI zoom hotkeys (Cmd/Ctrl + =/+, -, 0), Cmd/Ctrl + 1..9 tab switching, and Cmd/Ctrl + wheel
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
@@ -112,6 +105,16 @@ export const App: React.FC = () => {
       } else if (!e.shiftKey && (e.key === "0" || e.code === "Numpad0")) {
         e.preventDefault();
         useAppStore.getState().resetZoom();
+      } else if (!e.shiftKey && e.key >= "1" && e.key <= "9") {
+        const currentTabs = useAppStore.getState().tabs;
+        if (currentTabs.length === 0) return;
+        e.preventDefault();
+        const digit = Number(e.key);
+        const target =
+          digit === 9 ? currentTabs[currentTabs.length - 1] : currentTabs[digit - 1];
+        if (target) {
+          useAppStore.getState().setActiveTab(target.id);
+        }
       }
     };
 
@@ -137,13 +140,50 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Hydrate persisted theme, locale, and UI zoom on startup
   useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => clearToast(), 4500);
-    return () => clearTimeout(timer);
-  }, [toast, clearToast]);
+    const initialZoom = useAppStore.getState().uiZoom;
+    useAppStore.getState().setUiZoom(initialZoom, { persist: false });
+
+    api
+      .getAppSettings()
+      .then((loaded) => {
+        const store = useAppStore.getState();
+        if (loaded.theme === "dark" || loaded.theme === "light") {
+          store.setTheme(loaded.theme);
+        }
+        if (loaded.locale === "en" || loaded.locale === "vi") {
+          store.setLocale(loaded.locale);
+        }
+        if (typeof loaded.uiZoom === "number") {
+          store.setUiZoom(loaded.uiZoom, { persist: false });
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const refreshClusters = () => qc.invalidateQueries({ queryKey: ["clusters"] });
+
+  const handleUpdateWorkspace = async (next: WorkspaceData) => {
+    await api.saveWorkspaceData(next);
+    qc.invalidateQueries({ queryKey: ["workspace"] });
+  };
+
+  const handleEnableProdReadOnly = async () => {
+    if (!activeCluster || lockingProd) return;
+    setLockingProd(true);
+    try {
+      await api.saveCluster({
+        profile: { ...activeCluster.profile, readOnly: true },
+      });
+      await refreshClusters();
+      showToast("success", t(locale, "enabledReadOnlyToast"), activeCluster.profile.name);
+    } catch (e) {
+      showToast("error", "Failed to enable Read-Only", extractErrorMessage(e).message);
+    } finally {
+      setLockingProd(false);
+    }
+  };
 
   const renderActiveContent = () => {
     if (!activeTab) {
@@ -203,10 +243,7 @@ export const App: React.FC = () => {
           <TopicsListView
             clusterView={tabCluster}
             workspace={workspaceQ.data}
-            onUpdateWorkspace={async (next) => {
-              await api.saveWorkspaceData(next);
-              qc.invalidateQueries({ queryKey: ["workspace"] });
-            }}
+            onUpdateWorkspace={handleUpdateWorkspace}
           />
         );
       case "topic_detail":
@@ -215,6 +252,8 @@ export const App: React.FC = () => {
             clusterView={tabCluster}
             allClusters={clusters}
             topicName={activeTab.topicName ?? ""}
+            workspace={workspaceQ.data}
+            onUpdateWorkspace={handleUpdateWorkspace}
           />
         );
       case "consumer_groups":
@@ -260,6 +299,31 @@ export const App: React.FC = () => {
 
         <main className="flex flex-1 flex-col overflow-hidden">
           <TabBar />
+          {activeTab &&
+            activeTab.clusterId !== "__global__" &&
+            activeCluster &&
+            activeCluster.profile.environment === "prod" &&
+            !activeCluster.profile.readOnly && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/40 bg-rose-500/15 px-4 py-1.5 text-[11px] text-rose-700 dark:text-rose-200">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-500 dark:text-rose-400" />
+                  <span>
+                    <strong className="text-rose-800 dark:text-rose-300">
+                      {t(locale, "prodWritableWarning")} {activeCluster.profile.name}
+                    </strong>{" "}
+                    — {t(locale, "prodWritableHint")}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={lockingProd}
+                  onClick={handleEnableProdReadOnly}
+                  className="flex items-center gap-1 rounded border border-rose-400/50 bg-rose-600/80 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-rose-600 disabled:opacity-50"
+                >
+                  <Lock className="h-3 w-3" /> {t(locale, "enableReadOnly")}
+                </button>
+              </div>
+            )}
           <div className="flex-1 overflow-hidden">{renderActiveContent()}</div>
         </main>
       </div>
@@ -306,21 +370,7 @@ export const App: React.FC = () => {
         }}
       />
 
-      {toast && (
-        <div
-          onClick={clearToast}
-          className={`fixed bottom-10 right-4 z-50 max-w-md cursor-pointer rounded-lg border px-4 py-2.5 text-xs shadow-xl ${
-            toast.type === "error"
-              ? "border-rose-500/50 bg-rose-950/90 text-rose-200"
-              : toast.type === "success"
-              ? "border-emerald-500/50 bg-emerald-950/90 text-emerald-200"
-              : "border-primary/50 bg-card text-foreground"
-          }`}
-        >
-          <div className="font-semibold">{toast.title}</div>
-          {toast.detail && <div className="mt-0.5 text-[11px] opacity-85">{toast.detail}</div>}
-        </div>
-      )}
+      <ToastStack />
     </div>
   );
 };

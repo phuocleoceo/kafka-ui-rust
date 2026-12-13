@@ -9,6 +9,7 @@ import {
   type SecurityProtocol,
   type TestConnectionResult,
 } from "@/bindings";
+import { useEscapeKey } from "@/hooks/useModalDismiss";
 
 interface Props {
   open: boolean;
@@ -67,6 +68,8 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
   const [section, setSection] = useState<"general" | "security" | "ecosystem" | "advanced">(
     "general"
   );
+
+  useEscapeKey(open, onClose);
 
   if (!open) return null;
 
@@ -157,8 +160,14 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
     profile.securityProtocol === "SASL_PLAINTEXT" || profile.securityProtocol === "SASL_SSL";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs">
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-xl border border-border bg-card shadow-2xl">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-xl border border-border bg-card shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
           <h2 className="text-sm font-semibold">
             {editing ? `Edit Cluster: ${editing.profile.name}` : "Add Kafka Cluster"}
