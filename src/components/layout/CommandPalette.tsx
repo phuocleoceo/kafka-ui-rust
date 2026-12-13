@@ -7,10 +7,13 @@ import {
   HardDrive,
   Lock,
   Plug,
+  RotateCcw,
   Server,
   Settings,
   Terminal,
   Users,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type { ClusterProfileView } from "@/bindings";
 import { useAppStore, type TabViewKind } from "@/stores/appStore";
@@ -27,6 +30,10 @@ export const CommandPalette: React.FC<Props> = ({ clusters, onOpenAddCluster }) 
   const activeClusterId = useAppStore((s) => s.activeClusterId);
   const setTheme = useAppStore((s) => s.setTheme);
   const theme = useAppStore((s) => s.theme);
+  const uiZoom = useAppStore((s) => s.uiZoom);
+  const zoomIn = useAppStore((s) => s.zoomIn);
+  const zoomOut = useAppStore((s) => s.zoomOut);
+  const resetZoom = useAppStore((s) => s.resetZoom);
 
   if (!open) return null;
 
@@ -156,6 +163,33 @@ export const CommandPalette: React.FC<Props> = ({ clusters, onOpenAddCluster }) 
                 className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-muted"
               >
                 Toggle Theme ({theme === "dark" ? "Switch to Light" : "Switch to Dark"})
+              </Command.Item>
+              <Command.Item
+                onSelect={() => {
+                  zoomIn();
+                  setOpen(false);
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-muted"
+              >
+                <ZoomIn className="h-3.5 w-3.5" /> Zoom In (Current: {Math.round(uiZoom * 100)}%)
+              </Command.Item>
+              <Command.Item
+                onSelect={() => {
+                  zoomOut();
+                  setOpen(false);
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-muted"
+              >
+                <ZoomOut className="h-3.5 w-3.5" /> Zoom Out (Current: {Math.round(uiZoom * 100)}%)
+              </Command.Item>
+              <Command.Item
+                onSelect={() => {
+                  resetZoom();
+                  setOpen(false);
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-muted"
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Reset Zoom to 100%
               </Command.Item>
               <Command.Item
                 onSelect={() => {

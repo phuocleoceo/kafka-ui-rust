@@ -176,16 +176,31 @@ impl CursorStore {
     }
 }
 
+/// Common default `group.id` used by the read-only Message Browser consumer
+/// when not overridden via cluster `advanced_properties`.
+pub const DEFAULT_BROWSER_GROUP_ID: &str = "kafka-ui-browser";
+
 /// Build a strictly NON-WRITING Message Browser consumer:
 /// - `enable.auto.commit = false`
 /// - `enable.auto.offset.store = false`
 /// - `allow.auto.create.topics = false`
-/// - NEVER calls `subscribe()` or `commit()`, ONLY `assign()` + `seek()`.
+/// - Uses a common `group.id` (`DEFAULT_BROWSER_GROUP_ID`, unless already configured via
+///   advanced properties) because librdkafka's high-level `assign()` API requires a non-empty
+///   `group.id` to initialize its internal consumer state machine (otherwise `assign()` fails
+///   with `Subscription error: Local: Unknown group`).
+/// - NEVER calls `subscribe()` or `commit()`, ONLY `assign()` with explicit offsets,
+///   so no consumer group is joined or committed on the broker.
 pub fn create_readonly_browser_consumer(
     handle: &ClusterHandle,
     isolation_level: &str,
 ) -> Result<BaseConsumer<BrokerRewriteContext>> {
     let mut cfg = build_rdkafka_config(&handle.profile, handle.secrets(), "browser")?;
+    let has_group_id = cfg
+        .get("group.id")
+        .is_some_and(|g| !g.trim().is_empty());
+    if !has_group_id {
+        cfg.set("group.id", DEFAULT_BROWSER_GROUP_ID);
+    }
     cfg.set("enable.auto.commit", "false");
     cfg.set("enable.auto.offset.store", "false");
     cfg.set("allow.auto.create.topics", "false");
@@ -198,7 +213,6 @@ pub fn create_readonly_browser_consumer(
             "read_uncommitted"
         },
     );
-    // Explicitly omit group.id so librdkafka cannot accidentally join a consumer group
     cfg.create_with_context(handle.rewrite_context())
         .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))
 }

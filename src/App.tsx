@@ -77,6 +77,66 @@ export const App: React.FC = () => {
   });
   useHotkeys("shift+/", () => setShortcutsOpen(true));
 
+  // Hydrate persisted theme, locale, and UI zoom on startup
+  useEffect(() => {
+    const initialZoom = useAppStore.getState().uiZoom;
+    useAppStore.getState().setUiZoom(initialZoom, { persist: false });
+
+    api
+      .getAppSettings()
+      .then((loaded) => {
+        const store = useAppStore.getState();
+        if (loaded.theme === "dark" || loaded.theme === "light") {
+          store.setTheme(loaded.theme);
+        }
+        if (loaded.locale === "en" || loaded.locale === "vi") {
+          store.setLocale(loaded.locale);
+        }
+        if (typeof loaded.uiZoom === "number") {
+          store.setUiZoom(loaded.uiZoom, { persist: false });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Global UI zoom hotkeys (Cmd/Ctrl + =/+, -, 0) and Cmd/Ctrl + mouse wheel
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      if (e.key === "=" || e.key === "+" || e.code === "NumpadAdd") {
+        e.preventDefault();
+        useAppStore.getState().zoomIn();
+      } else if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") {
+        e.preventDefault();
+        useAppStore.getState().zoomOut();
+      } else if (!e.shiftKey && (e.key === "0" || e.code === "Numpad0")) {
+        e.preventDefault();
+        useAppStore.getState().resetZoom();
+      }
+    };
+
+    let lastWheelZoomAt = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelZoomAt < 80 || Math.abs(e.deltaY) < 2) return;
+      lastWheelZoomAt = now;
+      if (e.deltaY < 0) {
+        useAppStore.getState().zoomIn();
+      } else if (e.deltaY > 0) {
+        useAppStore.getState().zoomOut();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => clearToast(), 4500);

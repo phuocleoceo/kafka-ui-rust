@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { parse as losslessParse, stringify as losslessStringify } from "lossless-json";
 
 export type EnvironmentTag = "local" | "dev" | "staging" | "prod";
@@ -413,6 +414,7 @@ export interface AppSettings {
   lagWarningThreshold: number;
   lagCriticalThreshold: number;
   updateChannel: string;
+  uiZoom: number;
 }
 
 export interface WorkspaceData {
@@ -503,6 +505,27 @@ export function formatJsonLossless(raw: string): string {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function applyCssZoomFallback(zoom: number): void {
+  if (typeof document === "undefined") return;
+  if (Math.abs(zoom - 1) < 0.001) {
+    document.documentElement.style.removeProperty("zoom");
+  } else {
+    document.documentElement.style.setProperty("zoom", String(zoom));
+  }
+}
+
+export async function applyWebviewZoom(zoom: number): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await getCurrentWebview().setZoom(zoom);
+      return;
+    } catch {
+      // Fallback to CSS zoom if platform WebView zoom is unavailable
+    }
+  }
+  applyCssZoomFallback(zoom);
 }
 
 export function extractErrorMessage(err: unknown): { message: string; hint?: string } {

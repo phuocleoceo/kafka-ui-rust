@@ -1,7 +1,12 @@
 import React from "react";
-import { ShieldCheck, ShieldAlert, Search, HelpCircle } from "lucide-react";
+import { ShieldCheck, ShieldAlert, Search, HelpCircle, ZoomIn, ZoomOut } from "lucide-react";
 import type { AppPathsInfo, ClusterProfileView } from "@/bindings";
-import { envBadgeClass, useAppStore } from "@/stores/appStore";
+import {
+  envBadgeClass,
+  MAX_UI_ZOOM,
+  MIN_UI_ZOOM,
+  useAppStore,
+} from "@/stores/appStore";
 import { t } from "@/i18n";
 
 interface Props {
@@ -11,6 +16,10 @@ interface Props {
 
 export const StatusBar: React.FC<Props> = ({ activeCluster, pathsInfo }) => {
   const locale = useAppStore((s) => s.locale);
+  const uiZoom = useAppStore((s) => s.uiZoom);
+  const zoomIn = useAppStore((s) => s.zoomIn);
+  const zoomOut = useAppStore((s) => s.zoomOut);
+  const resetZoom = useAppStore((s) => s.resetZoom);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
 
@@ -51,6 +60,31 @@ export const StatusBar: React.FC<Props> = ({ activeCluster, pathsInfo }) => {
             Secrets: {pathsInfo.secretBackend} {pathsInfo.isPortable ? "· Portable" : ""}
           </span>
         )}
+        <div className="flex items-center gap-0.5 rounded border border-border/70 bg-background/60 px-1 py-0.5">
+          <button
+            onClick={zoomOut}
+            disabled={uiZoom <= MIN_UI_ZOOM}
+            title="Zoom Out (⌘/Ctrl -)"
+            className="rounded p-0.5 hover:bg-muted hover:text-foreground disabled:opacity-35"
+          >
+            <ZoomOut className="h-3 w-3" />
+          </button>
+          <button
+            onClick={resetZoom}
+            title="Reset Zoom to 100% (⌘/Ctrl 0)"
+            className="min-w-[36px] rounded px-1 font-mono text-[10px] hover:bg-muted hover:text-foreground"
+          >
+            {Math.round(uiZoom * 100)}%
+          </button>
+          <button
+            onClick={zoomIn}
+            disabled={uiZoom >= MAX_UI_ZOOM}
+            title="Zoom In (⌘/Ctrl +)"
+            className="rounded p-0.5 hover:bg-muted hover:text-foreground disabled:opacity-35"
+          >
+            <ZoomIn className="h-3 w-3" />
+          </button>
+        </div>
         <button
           onClick={() => setCommandPaletteOpen(true)}
           className="flex items-center gap-1 hover:text-foreground"

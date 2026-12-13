@@ -1,6 +1,63 @@
 import { create } from "zustand";
-import type { EnvironmentTag, KafkaMessageDto } from "@/bindings";
+import {
+  api,
+  applyWebviewZoom,
+  isTauriRuntime,
+  type EnvironmentTag,
+  type KafkaMessageDto,
+} from "@/bindings";
 import type { Locale } from "@/i18n";
+
+export const MIN_UI_ZOOM = 0.7;
+export const MAX_UI_ZOOM = 2.0;
+export const UI_ZOOM_STEP = 0.1;
+export const DEFAULT_UI_ZOOM = 1.0;
+
+const ZOOM_STORAGE_KEY = "kafka-ui.uiZoom";
+let zoomPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function clampUiZoom(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_UI_ZOOM;
+  const clamped = Math.min(MAX_UI_ZOOM, Math.max(MIN_UI_ZOOM, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+function readStoredZoom(): number {
+  if (typeof window === "undefined") return DEFAULT_UI_ZOOM;
+  try {
+    const raw = window.localStorage.getItem(ZOOM_STORAGE_KEY);
+    if (raw) return clampUiZoom(Number(raw));
+  } catch {
+    // Ignore localStorage access failures
+  }
+  return DEFAULT_UI_ZOOM;
+}
+
+function writeStoredZoom(zoom: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(ZOOM_STORAGE_KEY, String(zoom));
+  } catch {
+    // Ignore localStorage access failures
+  }
+}
+
+function persistZoomToSettings(zoom: number): void {
+  if (!isTauriRuntime()) return;
+  if (zoomPersistTimer !== null) {
+    clearTimeout(zoomPersistTimer);
+  }
+  zoomPersistTimer = setTimeout(() => {
+    zoomPersistTimer = null;
+    api
+      .getAppSettings()
+      .then((current) => {
+        if (Math.abs((current.uiZoom ?? DEFAULT_UI_ZOOM) - zoom) < 0.001) return;
+        return api.saveAppSettings({ ...current, uiZoom: zoom });
+      })
+      .catch(() => {});
+  }, 400);
+}
 
 export type TabViewKind =
   | "overview"
@@ -32,6 +89,7 @@ interface AppStoreState {
   activeClusterId: string | null;
   theme: "dark" | "light";
   locale: Locale;
+  uiZoom: number;
   commandPaletteOpen: boolean;
   shortcutsOpen: boolean;
   diffMessages: [KafkaMessageDto | null, KafkaMessageDto | null];
@@ -43,6 +101,10 @@ interface AppStoreState {
   setActiveCluster: (clusterId: string | null) => void;
   setTheme: (theme: "dark" | "light") => void;
   setLocale: (locale: Locale) => void;
+  setUiZoom: (zoom: number, opts?: { persist?: boolean }) => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  resetZoom: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
   setDiffSlot: (slot: 0 | 1, msg: KafkaMessageDto | null) => void;
@@ -64,12 +126,13 @@ export const envBarClass: Record<EnvironmentTag, string> = {
   prod: "bg-rose-500",
 };
 
-export const useAppStore = create<AppStoreState>((set) => ({
+export const useAppStore = create<AppStoreState>((set, get) => ({
   tabs: [],
   activeTabId: null,
   activeClusterId: null,
   theme: "dark",
   locale: "en",
+  uiZoom: readStoredZoom(),
   commandPaletteOpen: false,
   shortcutsOpen: false,
   diffMessages: [null, null],
@@ -126,6 +189,29 @@ export const useAppStore = create<AppStoreState>((set) => ({
   },
 
   setLocale: (locale) => set({ locale }),
+
+  setUiZoom: (zoom, opts) => {
+    const clamped = clampUiZoom(zoom);
+    writeStoredZoom(clamped);
+    void applyWebviewZoom(clamped);
+    if (opts?.persist !== false) {
+      persistZoomToSettings(clamped);
+    }
+    set({ uiZoom: clamped });
+  },
+
+  zoomIn: () => {
+    get().setUiZoom(get().uiZoom + UI_ZOOM_STEP);
+  },
+
+  zoomOut: () => {
+    get().setUiZoom(get().uiZoom - UI_ZOOM_STEP);
+  },
+
+  resetZoom: () => {
+    get().setUiZoom(DEFAULT_UI_ZOOM);
+  },
+
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   setShortcutsOpen: (open) => set({ shortcutsOpen: open }),
 

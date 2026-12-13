@@ -5,6 +5,10 @@ import { useAppStore } from "@/stores/appStore";
 const SHORTCUTS = [
   { keys: "⌘ / Ctrl + K", desc: "Open Command Palette" },
   { keys: "⌘ / Ctrl + W", desc: "Close active tab" },
+  { keys: "⌘ / Ctrl + =", desc: "Zoom In (increase UI scale)" },
+  { keys: "⌘ / Ctrl + -", desc: "Zoom Out (decrease UI scale)" },
+  { keys: "⌘ / Ctrl + 0", desc: "Reset UI Zoom to 100%" },
+  { keys: "⌘ / Ctrl + Scroll", desc: "Zoom In / Out with mouse wheel" },
   { keys: "?", desc: "Toggle Keyboard Shortcuts" },
   { keys: "Esc", desc: "Close modal / dialog" },
   { keys: "Enter", desc: "Run Message Browser query / filter" },

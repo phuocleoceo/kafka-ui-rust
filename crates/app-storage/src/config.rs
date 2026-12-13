@@ -309,6 +309,8 @@ pub struct AppSettings {
     pub lag_critical_threshold: u64,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    #[serde(default = "default_ui_zoom")]
+    pub ui_zoom: f64,
 }
 
 fn current_version() -> u32 {
@@ -344,6 +346,9 @@ fn default_lag_crit() -> u64 {
 fn default_update_channel() -> String {
     "stable".to_string()
 }
+fn default_ui_zoom() -> f64 {
+    1.0
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -360,6 +365,7 @@ impl Default for AppSettings {
             lag_warning_threshold: default_lag_warn(),
             lag_critical_threshold: default_lag_crit(),
             update_channel: default_update_channel(),
+            ui_zoom: default_ui_zoom(),
         }
     }
 }

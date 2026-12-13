@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { KeyRound, Save, CheckCircle2, XCircle } from "lucide-react";
+import { KeyRound, Save, CheckCircle2, XCircle, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
 import { api, extractErrorMessage, type AppPathsInfo, type AppSettings } from "@/bindings";
-import { useAppStore } from "@/stores/appStore";
+import { MAX_UI_ZOOM, MIN_UI_ZOOM, useAppStore } from "@/stores/appStore";
 import type { Locale } from "@/i18n";
 
 interface SettingsProps {
@@ -14,6 +14,11 @@ export const SettingsView: React.FC<SettingsProps> = ({ pathsInfo }) => {
   const setTheme = useAppStore((s) => s.setTheme);
   const locale = useAppStore((s) => s.locale);
   const setLocale = useAppStore((s) => s.setLocale);
+  const uiZoom = useAppStore((s) => s.uiZoom);
+  const setUiZoom = useAppStore((s) => s.setUiZoom);
+  const zoomIn = useAppStore((s) => s.zoomIn);
+  const zoomOut = useAppStore((s) => s.zoomOut);
+  const resetZoom = useAppStore((s) => s.resetZoom);
   const showToast = useAppStore((s) => s.showToast);
 
   const [settings, setSettings] = useState<AppSettings>({
@@ -29,6 +34,7 @@ export const SettingsView: React.FC<SettingsProps> = ({ pathsInfo }) => {
     lagWarningThreshold: 1000,
     lagCriticalThreshold: 100000,
     updateChannel: "stable",
+    uiZoom: 1.0,
   });
   const [vaultPassword, setVaultPassword] = useState("");
 
@@ -41,7 +47,7 @@ export const SettingsView: React.FC<SettingsProps> = ({ pathsInfo }) => {
 
   const handleSave = async () => {
     try {
-      const next = { ...settings, theme, locale };
+      const next = { ...settings, theme, locale, uiZoom };
       await api.saveAppSettings(next);
       showToast("success", "Settings saved");
     } catch (e) {
@@ -126,6 +132,55 @@ export const SettingsView: React.FC<SettingsProps> = ({ pathsInfo }) => {
             <option value="local">Local Time</option>
             <option value="utc">UTC</option>
           </select>
+        </div>
+
+        <div className="col-span-2 pt-1 border-t border-border/60">
+          <div className="flex items-center justify-between">
+            <label className="text-muted-foreground">
+              UI Scale / Zoom <span className="opacity-70">(⌘/Ctrl + / - / 0 / Scroll)</span>
+            </label>
+            <span className="font-mono font-semibold text-foreground">
+              {Math.round(uiZoom * 100)}%
+            </span>
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={zoomOut}
+              disabled={uiZoom <= MIN_UI_ZOOM}
+              title="Zoom Out"
+              className="rounded border border-border bg-background p-1.5 hover:bg-muted disabled:opacity-40"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <input
+              type="range"
+              min={Math.round(MIN_UI_ZOOM * 100)}
+              max={Math.round(MAX_UI_ZOOM * 100)}
+              step={5}
+              value={Math.round(uiZoom * 100)}
+              onChange={(e) => setUiZoom(Number(e.target.value) / 100)}
+              className="flex-1 accent-indigo-500 cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={zoomIn}
+              disabled={uiZoom >= MAX_UI_ZOOM}
+              title="Zoom In"
+              className="rounded border border-border bg-background p-1.5 hover:bg-muted disabled:opacity-40"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={resetZoom}
+              disabled={Math.abs(uiZoom - 1) < 0.001}
+              title="Reset to 100%"
+              className="flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1.5 hover:bg-muted disabled:opacity-40"
+            >
+              <RotateCcw className="h-3 w-3" /> 100%
+            </button>
+          </div>
         </div>
       </div>
 

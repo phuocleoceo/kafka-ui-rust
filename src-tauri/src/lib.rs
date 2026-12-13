@@ -32,6 +32,14 @@ pub fn run() {
         .setup(|app| {
             let st: tauri::State<'_, AppState> = app.state();
             st.spawn_idle_eviction_task();
+            if let Ok(settings) = st.config_repo.load_settings() {
+                let zoom = settings.ui_zoom.clamp(0.7, 2.0);
+                if (zoom - 1.0).abs() > f64::EPSILON {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.set_zoom(zoom);
+                    }
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
