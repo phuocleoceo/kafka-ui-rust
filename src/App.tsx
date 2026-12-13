@@ -1,0 +1,268 @@
+import React, { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useHotkeys } from "react-hotkeys-hook";
+import { Database, Plus, Upload } from "lucide-react";
+import { api, extractErrorMessage, type ClusterProfileView } from "@/bindings";
+import { useAppStore } from "@/stores/appStore";
+import { t } from "@/i18n";
+import { Sidebar } from "@/components/layout/Sidebar";
+import { TabBar } from "@/components/layout/TabBar";
+import { StatusBar } from "@/components/layout/StatusBar";
+import { CommandPalette } from "@/components/layout/CommandPalette";
+import { ShortcutsModal } from "@/components/layout/ShortcutsModal";
+import { ConfirmDangerDialog } from "@/components/layout/ConfirmDangerDialog";
+import { ClusterOverviewView } from "@/components/clusters/ClusterOverviewView";
+import { ClusterFormModal } from "@/components/clusters/ClusterFormModal";
+import { ImportExportModal } from "@/components/clusters/ImportExportModal";
+import { BrokersView } from "@/components/brokers/BrokersView";
+import { TopicsListView } from "@/components/topics/TopicsListView";
+import { TopicDetailView } from "@/components/topics/TopicDetailView";
+import { ConsumerGroupsView } from "@/components/consumer-groups/ConsumerGroupsView";
+import { SchemaRegistryView } from "@/components/schemas/SchemaRegistryView";
+import { KafkaConnectView } from "@/components/connect/KafkaConnectView";
+import { SecurityView } from "@/components/security/SecurityView";
+import { EcosystemView } from "@/components/ecosystem/EcosystemView";
+import { ActivityLogView, SettingsView } from "@/components/settings/SettingsView";
+
+export const App: React.FC = () => {
+  const qc = useQueryClient();
+  const tabs = useAppStore((s) => s.tabs);
+  const activeTabId = useAppStore((s) => s.activeTabId);
+  const activeClusterId = useAppStore((s) => s.activeClusterId);
+  const closeTab = useAppStore((s) => s.closeTab);
+  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
+  const toast = useAppStore((s) => s.toast);
+  const clearToast = useAppStore((s) => s.clearToast);
+  const showToast = useAppStore((s) => s.showToast);
+  const locale = useAppStore((s) => s.locale);
+
+  const [clusterModalOpen, setClusterModalOpen] = useState(false);
+  const [editingCluster, setEditingCluster] = useState<ClusterProfileView | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [deleteClusterTarget, setDeleteClusterTarget] = useState<ClusterProfileView | null>(null);
+
+  const clustersQ = useQuery({
+    queryKey: ["clusters"],
+    queryFn: () => api.listClusters(),
+    retry: false,
+  });
+
+  const pathsQ = useQuery({
+    queryKey: ["app-paths"],
+    queryFn: () => api.getAppPathsInfo(),
+    retry: false,
+  });
+
+  const workspaceQ = useQuery({
+    queryKey: ["workspace"],
+    queryFn: () => api.getWorkspaceData(),
+    retry: false,
+  });
+
+  const clusters = clustersQ.data ?? [];
+  const activeTab = tabs.find((tb) => tb.id === activeTabId) ?? null;
+  const activeCluster = clusters.find((c) => c.profile.id === (activeTab?.clusterId ?? activeClusterId));
+
+  // Global desktop hotkeys
+  useHotkeys("meta+k, ctrl+k", (e) => {
+    e.preventDefault();
+    setCommandPaletteOpen(true);
+  });
+  useHotkeys("meta+w, ctrl+w", (e) => {
+    if (activeTabId) {
+      e.preventDefault();
+      closeTab(activeTabId);
+    }
+  });
+  useHotkeys("shift+/", () => setShortcutsOpen(true));
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => clearToast(), 4500);
+    return () => clearTimeout(timer);
+  }, [toast, clearToast]);
+
+  const refreshClusters = () => qc.invalidateQueries({ queryKey: ["clusters"] });
+
+  const renderActiveContent = () => {
+    if (!activeTab) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+          <div className="rounded-2xl bg-primary/10 p-4 text-primary mb-4">
+            <Database className="h-10 w-10" />
+          </div>
+          <h1 className="text-lg font-semibold">Kafka UI Desktop</h1>
+          <p className="mt-1 max-w-md text-xs text-muted-foreground">
+            {t(locale, "noClusterSelected")}. Native Rust + Tauri v2 — zero JVM, zero Docker overhead, Read-Only Production Guard enabled by default for Prod.
+          </p>
+          <div className="mt-5 flex gap-2.5 text-xs">
+            <button
+              onClick={() => {
+                setEditingCluster(null);
+                setClusterModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 font-medium text-primary-foreground"
+            >
+              <Plus className="h-4 w-4" /> {t(locale, "addCluster")}
+            </button>
+            <button
+              onClick={() => setImportModalOpen(true)}
+              className="flex items-center gap-1.5 rounded-md border border-border bg-card px-4 py-2 hover:bg-muted"
+            >
+              <Upload className="h-4 w-4" /> Import Kafbat YAML / CLI Properties
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (activeTab.kind === "settings") {
+      return <SettingsView pathsInfo={pathsQ.data} />;
+    }
+    if (activeTab.kind === "activity") {
+      return <ActivityLogView />;
+    }
+
+    const tabCluster = clusters.find((c) => c.profile.id === activeTab.clusterId);
+    if (!tabCluster) {
+      return (
+        <div className="p-8 text-xs text-muted-foreground">
+          Cluster not found. It may have been deleted.
+        </div>
+      );
+    }
+
+    switch (activeTab.kind) {
+      case "overview":
+        return <ClusterOverviewView clusterView={tabCluster} />;
+      case "brokers":
+        return <BrokersView clusterView={tabCluster} />;
+      case "topics":
+        return (
+          <TopicsListView
+            clusterView={tabCluster}
+            workspace={workspaceQ.data}
+            onUpdateWorkspace={async (next) => {
+              await api.saveWorkspaceData(next);
+              qc.invalidateQueries({ queryKey: ["workspace"] });
+            }}
+          />
+        );
+      case "topic_detail":
+        return (
+          <TopicDetailView
+            clusterView={tabCluster}
+            allClusters={clusters}
+            topicName={activeTab.topicName ?? ""}
+          />
+        );
+      case "consumer_groups":
+        return <ConsumerGroupsView clusterView={tabCluster} />;
+      case "schemas":
+        return <SchemaRegistryView clusterView={tabCluster} />;
+      case "connect":
+        return <KafkaConnectView clusterView={tabCluster} />;
+      case "security":
+        return <SecurityView clusterView={tabCluster} />;
+      case "ecosystem":
+        return <EcosystemView clusterView={tabCluster} />;
+      default:
+        return null;
+    }
+  };
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
+      <div className="flex flex-1 overflow-hidden">
+        <Sidebar
+          clusters={clusters}
+          onAddCluster={() => {
+            setEditingCluster(null);
+            setClusterModalOpen(true);
+          }}
+          onEditCluster={(c) => {
+            setEditingCluster(c);
+            setClusterModalOpen(true);
+          }}
+          onDuplicateCluster={async (id) => {
+            try {
+              await api.duplicateCluster(id);
+              showToast("success", "Cluster duplicated");
+              refreshClusters();
+            } catch (e) {
+              showToast("error", "Duplicate failed", extractErrorMessage(e).message);
+            }
+          }}
+          onDeleteCluster={(c) => setDeleteClusterTarget(c)}
+          onImportExport={() => setImportModalOpen(true)}
+        />
+
+        <main className="flex flex-1 flex-col overflow-hidden">
+          <TabBar />
+          <div className="flex-1 overflow-hidden">{renderActiveContent()}</div>
+        </main>
+      </div>
+
+      <StatusBar activeCluster={activeCluster} pathsInfo={pathsQ.data} />
+
+      <CommandPalette
+        clusters={clusters}
+        onOpenAddCluster={() => {
+          setEditingCluster(null);
+          setClusterModalOpen(true);
+        }}
+      />
+      <ShortcutsModal />
+
+      {clusterModalOpen && (
+        <ClusterFormModal
+          open={clusterModalOpen}
+          editing={editingCluster}
+          onClose={() => setClusterModalOpen(false)}
+          onSaved={refreshClusters}
+        />
+      )}
+
+      <ImportExportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onImported={refreshClusters}
+      />
+
+      <ConfirmDangerDialog
+        open={deleteClusterTarget !== null}
+        title={`Remove Cluster Profile '${deleteClusterTarget?.profile.name ?? ""}'`}
+        description="Removes this connection profile and deletes its saved secrets from OS Keychain. Does NOT affect the Kafka cluster itself."
+        confirmTarget={deleteClusterTarget?.profile.name ?? ""}
+        confirmLabel="Remove Profile"
+        onCancel={() => setDeleteClusterTarget(null)}
+        onConfirm={async () => {
+          if (!deleteClusterTarget) return;
+          await api.deleteCluster(deleteClusterTarget.profile.id);
+          showToast("success", `Removed cluster '${deleteClusterTarget.profile.name}'`);
+          setDeleteClusterTarget(null);
+          refreshClusters();
+        }}
+      />
+
+      {toast && (
+        <div
+          onClick={clearToast}
+          className={`fixed bottom-10 right-4 z-50 max-w-md cursor-pointer rounded-lg border px-4 py-2.5 text-xs shadow-xl ${
+            toast.type === "error"
+              ? "border-rose-500/50 bg-rose-950/90 text-rose-200"
+              : toast.type === "success"
+              ? "border-emerald-500/50 bg-emerald-950/90 text-emerald-200"
+              : "border-primary/50 bg-card text-foreground"
+          }`}
+        >
+          <div className="font-semibold">{toast.title}</div>
+          {toast.detail && <div className="mt-0.5 text-[11px] opacity-85">{toast.detail}</div>}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;

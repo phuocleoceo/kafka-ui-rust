@@ -1,0 +1,37 @@
+[package]
+name = "kafka-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Phase 3 optional Kerberos (GSSAPI) support
+gssapi = ["rdkafka/gssapi"]
+
+[dependencies]
+app-storage.workspace = true
+serde-engine.workspace = true
+kafka-wire.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+dashmap.workspace = true
+parking_lot.workspace = true
+lru.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+csv.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rdkafka.workspace = true
+cel-interpreter.workspace = true
+regex.workspace = true
+nucleo-matcher.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

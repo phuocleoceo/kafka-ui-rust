@@ -1,0 +1,9 @@
+Kafka UI Desktop (kafka-ui)
+Copyright 2026 Kafka UI Contributors
+
+This product is licensed under the Apache License, Version 2.0.
+
+Behavioral specifications, Kafka edge-case handling, message polling strategies
+(forward/backward/tailing/cursor), config sanitization patterns, and ACL presets
+were designed with reference to Kafbat UI (https://github.com/kafbat/kafka-ui),
+which is licensed under the Apache License, Version 2.0.

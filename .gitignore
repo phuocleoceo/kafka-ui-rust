@@ -1,0 +1,35 @@
+# Rust / Cargo
+/target
+**/target
+Cargo.lock.bak
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Environment & local secrets
+.env
+.env.*
+scripts/certs/*.pem
+scripts/certs/*.key
+scripts/certs/*.p12
+scripts/certs/*.srl
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Coverage & Test artifacts
+coverage/
+playwright-report/
+test-results/

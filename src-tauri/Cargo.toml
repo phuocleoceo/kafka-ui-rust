@@ -1,0 +1,45 @@
+[package]
+name = "kafka-ui-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "kafka_ui_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "kafka-ui"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.1", features = [] }
+
+[dependencies]
+app-storage.workspace = true
+serde-engine.workspace = true
+kafka-wire.workspace = true
+kafka-core.workspace = true
+schema-registry.workspace = true
+kafka-connect.workspace = true
+ksqldb.workspace = true
+prometheus-client.workspace = true
+
+tauri = { version = "2.4", features = [] }
+tauri-plugin-dialog = "2.2"
+tauri-plugin-fs = "2.2"
+tauri-plugin-clipboard-manager = "2.2"
+tauri-plugin-opener = "2.2"
+tauri-plugin-window-state = "2.2"
+tauri-plugin-single-instance = "2.2"
+
+tokio.workspace = true
+tokio-util.workspace = true
+dashmap.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+chrono.workspace = true
