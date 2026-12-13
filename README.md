@@ -46,6 +46,22 @@ cargo test --workspace --exclude kafka-ui-desktop
 npm run tauri dev
 ```
 
+## Versioning & Release
+
+Use the `Makefile` (backed by `scripts/bump-version.sh`) to keep the version synchronized across `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json`, and `src-tauri/tauri.conf.json` so GitHub Actions (`tauri-action`) creates the release and installers with the exact same tag version.
+
+```bash
+# Update version in all project files only (no commit/tag)
+make bump VERSION=1.0.0
+# Or run the script directly (accepts both 1.0.0 and v1.0.0)
+./scripts/bump-version.sh 1.0.0
+
+# Bump version, commit, create tag v<VERSION>, and push branch + tag to origin
+make release VERSION=1.0.0
+```
+
+> Pushing a `v*` tag triggers `.github/workflows/release.yml` to build installers for macOS (Apple Silicon & Intel), Windows, and Linux and upload them to a **Draft** GitHub Release. Review the assets on GitHub Releases and click **Publish release**.
+
 ## Note on Unsigned Preview Builds
 Preview builds are currently unsigned/ad-hoc:
 - **macOS**: Gatekeeper may report `"Kafka UI" is damaged and can't be opened` when downloaded via a browser. Run `xattr -cr "/Applications/Kafka UI.app"` (after dragging to Applications) or `xattr -cr ~/Downloads/Kafka.UI_*.dmg` before opening.

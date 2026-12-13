@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "app-storage"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2735,7 +2735,7 @@ dependencies = [
 
 [[package]]
 name = "kafka-connect"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "app-storage",
  "reqwest 0.12.28",
@@ -2749,7 +2749,7 @@ dependencies = [
 
 [[package]]
 name = "kafka-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "app-storage",
  "base64 0.22.1",
@@ -2797,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "kafka-ui-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "app-storage",
  "chrono",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "kafka-wire"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2879,7 +2879,7 @@ dependencies = [
 
 [[package]]
 name = "ksqldb"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "reqwest 0.12.28",
  "serde",
@@ -4075,7 +4075,7 @@ dependencies = [
 
 [[package]]
 name = "prometheus-client"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "reqwest 0.12.28",
  "serde",
@@ -4754,7 +4754,7 @@ dependencies = [
 
 [[package]]
 name = "schema-registry"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lru",
  "parking_lot",
@@ -4864,7 +4864,7 @@ dependencies = [
 
 [[package]]
 name = "serde-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "apache-avro",
  "base64 0.22.1",
