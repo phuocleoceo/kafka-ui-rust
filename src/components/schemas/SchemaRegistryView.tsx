@@ -149,7 +149,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
                 <select
                   value={selectedVersion}
                   onChange={(e) => setSelectedVersion(e.target.value)}
-                  className="rounded border border-border bg-card px-2 py-1"
+                  className="rounded border border-border bg-background px-2 py-1"
                 >
                   <option value="latest">Version: latest</option>
                   {versionsQ.data?.map((v) => (
@@ -162,7 +162,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
                 <select
                   value={compareVersion}
                   onChange={(e) => setCompareVersion(e.target.value)}
-                  className="rounded border border-border bg-card px-2 py-1"
+                  className="rounded border border-border bg-background px-2 py-1"
                 >
                   <option value="">Diff with...</option>
                   {versionsQ.data?.map((v) => (
@@ -184,7 +184,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
                       showToast("error", "Update failed", extractErrorMessage(err).message);
                     }
                   }}
-                  className="rounded border border-border bg-card px-2 py-1"
+                  className="rounded border border-border bg-background px-2 py-1"
                 >
                   {COMPAT_LEVELS.map((l) => (
                     <option key={l} value={l}>

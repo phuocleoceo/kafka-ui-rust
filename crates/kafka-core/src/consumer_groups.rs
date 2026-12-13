@@ -38,7 +38,7 @@ pub struct ConsumerGroupPartitionOffset {
     pub partition: i32,
     pub current_offset: Option<String>,
     pub end_offset: String,
-    /// `None` if partition has no committed offset (displays `—` in UI, matching Kafbat)
+    /// `None` if partition has no committed offset (displays `—` in UI)
     pub lag: Option<String>,
     pub consumer_id: Option<String>,
     pub client_id: Option<String>,
@@ -113,7 +113,7 @@ pub fn normalize_group_state(raw: &str) -> String {
     .to_string()
 }
 
-/// Check Kafbat `OffsetsResetService.checkGroupCondition`: only `EMPTY` or `DEAD` groups may reset offsets.
+/// Only `EMPTY` or `DEAD` consumer groups may reset offsets.
 pub fn check_group_resettable(group_id: &str, state: &str) -> Result<()> {
     let norm = normalize_group_state(state);
     if matches!(norm.as_str(), "EMPTY" | "DEAD") {

@@ -190,7 +190,7 @@ impl CompiledFilter {
     }
 }
 
-/// Evaluate CEL expression with exact Kafbat `MessageFilters` variables:
+/// Evaluate CEL expression with message record variables:
 /// `record.key`, `record.value` (parsed JSON if valid else string),
 /// `record.keyAsText`, `record.valueAsText`, `record.headers`,
 /// `record.partition`, `record.offset`, `record.timestampMs`.
@@ -312,7 +312,7 @@ fn json_to_cel(v: &serde_json::Value) -> CelValue {
     }
 }
 
-/// Convert non-ASCII characters to `\uXXXX` JSON escapes (matching Kafbat `containsStringFilter`).
+/// Convert non-ASCII characters to `\uXXXX` JSON escapes for substring matching.
 fn json_escape_non_ascii(input: &str, uppercase: bool) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {

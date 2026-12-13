@@ -483,7 +483,7 @@ pub async fn create_topic(
     }
     handle.invalidate_overview_cache();
 
-    // Retry load after creation (matching Kafbat `loadTopicAfterCreation`)
+    // Retry load after creation until partition metadata propagates
     for _ in 0..5 {
         if let Ok(details) = get_topic_details(handle, &req.name).await {
             if details.summary.partition_count > 0 {
@@ -621,7 +621,7 @@ pub async fn clone_topic(
     .await
 }
 
-/// Recreate topic (delete + retry create up to 15 x 1s, matching Kafbat `TopicsService.recreateTopic`).
+/// Recreate topic (delete + retry create up to 15 x 1s).
 /// This is the only way to wipe a `cleanup.policy=compact` topic.
 pub async fn recreate_topic(
     writable: &WritableCluster<'_>,
@@ -798,7 +798,7 @@ pub struct AclPresetRequest {
     pub application_id: Option<String>,
 }
 
-/// Generate Kafbat-equivalent ACL presets for Consumer, Producer, and Kafka Streams Apps.
+/// Generate ACL presets for Consumer, Producer, and Kafka Streams Apps.
 pub fn expand_acl_preset(req: &AclPresetRequest) -> Result<Vec<AclBinding>> {
     let host = if req.host.trim().is_empty() {
         "*".to_string()

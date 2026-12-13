@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 
 use app_storage::activity::ActivityLogEntry;
 use app_storage::config::{AppSettings, ClusterProfile, WorkspaceData};
-use app_storage::importers::{
-    import_from_client_properties, import_from_kafbat_env, import_from_kafbat_yaml,
-};
+use app_storage::importers::{import_from_client_properties, import_from_env, import_from_yaml};
 use app_storage::secrets::{SecretBackendKind, SecretManager};
 use kafka_core::admin::get_cluster_overview;
 use kafka_core::cluster::{test_connection, ClusterOverview, TestConnectionResult};
@@ -282,22 +280,20 @@ pub async fn import_clusters_from_text(
     default_name: Option<String>,
 ) -> CmdResult<ImportSummary> {
     let imported = match format.to_ascii_lowercase().as_str() {
-        "kafbat_yaml" | "yaml" => {
-            import_from_kafbat_yaml(&content).map_err(|e| map_err(e.into()))?
-        }
+        "yaml" => import_from_yaml(&content).map_err(|e| map_err(e.into()))?,
         "client_properties" | "properties" => vec![import_from_client_properties(
             default_name.as_deref().unwrap_or("Imported CLI Cluster"),
             &content,
         )
         .map_err(|e| map_err(e.into()))?],
-        "kafbat_env" | "env" => {
+        "env" => {
             let mut map = BTreeMap::new();
             for line in content.lines() {
                 if let Some((k, v)) = line.trim().split_once('=') {
                     map.insert(k.trim().to_string(), v.trim().trim_matches('"').to_string());
                 }
             }
-            import_from_kafbat_env(&map).map_err(|e| map_err(e.into()))?
+            import_from_env(&map).map_err(|e| map_err(e.into()))?
         }
         other => {
             return Err(str_err(

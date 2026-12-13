@@ -115,7 +115,7 @@ export const TopicsListView: React.FC<Props> = ({
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-            className="rounded border border-border bg-card px-2 py-1 text-xs"
+            className="rounded border border-border bg-background px-2 py-1 text-xs"
           >
             <option value="name">Sort: Name</option>
             <option value="partitions">Sort: Partitions</option>

@@ -153,7 +153,7 @@ pub struct StoredCursor {
     pub partition_offsets: BTreeMap<i32, i64>,
 }
 
-/// Bounded LRU cursor store (matching Kafbat `PollingCursorsStorage`).
+/// Bounded LRU cursor store for message pagination.
 pub struct CursorStore {
     inner: Mutex<LruCache<String, StoredCursor>>,
 }
@@ -203,7 +203,7 @@ pub fn create_readonly_browser_consumer(
         .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))
 }
 
-/// Pure function implementing Kafbat `BackwardEmitter` per-partition step range calculation
+/// Pure function implementing backward per-partition step range calculation
 /// (exposed for property-based tests with `proptest`).
 pub fn compute_backward_ranges(
     partition_bounds: &[(i32, i64, i64)], // (partition, begin, current_to)
@@ -425,7 +425,7 @@ pub async fn stream_messages<F>(
     let mut tracked_offsets: BTreeMap<i32, i64> = BTreeMap::new();
 
     if is_backward {
-        // BackwardEmitter algorithm (exact Kafbat per-partition stepping)
+        // Backward per-partition stepping algorithm
         let mut current_to: BTreeMap<i32, i64> = BTreeMap::new();
         for (&p, &(begin, end)) in &bounds {
             let to = match req.mode {

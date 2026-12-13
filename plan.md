@@ -1,8 +1,6 @@
 # Kế hoạch triển khai: Kafka UI (Rust + Tauri)
 
 > **Mục tiêu tài liệu**: Blueprint kiến trúc, phạm vi tính năng, tech stack và lộ trình triển khai để xây dựng **Kafka UI** (`kafka-ui`) — một ứng dụng **Kafka UI Desktop độc lập**, mã nguồn mở (**Apache-2.0**), chạy native trên **macOS, Windows và Linux** bằng **Rust + Tauri v2**, không phụ thuộc Docker hay Java runtime.
->
-> **Mã nguồn tham khảo nghiệp vụ**: `/Users/mac/Downloads/Code/OpenSource/kafbat` (Kafbat UI — Apache-2.0, chỉ dùng để đối chiếu hành vi Kafka, edge cases và luồng xử lý; **không copy nguyên văn code** — nếu port logic đáng kể thì ghi attribution theo giấy phép Apache-2.0).
 
 ---
 
@@ -35,7 +33,7 @@
 | Bộ nhớ khi duyệt message | Tối đa N message trong buffer FE (mặc định 5.000, cấu hình được); RAM tổng < 500 MB ở kịch bản xấu |
 | Hủy stream | Consumer dừng < 200 ms sau khi bấm Stop / đóng tab |
 | Timeout mặc định | Admin request 30 s, Test Connection 10 s (cấu hình được theo cluster) |
-| Tương thích Kafka | Giống Kafbat: Apache Kafka 2.3 → 4.x (ưu tiên kiểm thử 3.6 → 4.x KRaft; tự động degrade tính năng trên broker cũ), Redpanda, Confluent Cloud, AWS MSK, Aiven |
+| Tương thích Kafka | Apache Kafka 2.3 → 4.x (ưu tiên kiểm thử 3.6 → 4.x KRaft; tự động degrade tính năng trên broker cũ), Redpanda, Confluent Cloud, AWS MSK, Aiven |
 
 ---
 
@@ -148,13 +146,13 @@ kafka-ui-rust/
 ```
 
 ### Luồng dữ liệu & Quản lý trạng thái quan trọng
-1. **Không mở HTTP port nội bộ**: Frontend gọi Rust qua Tauri IPC (`invoke`). Khi stream message, Rust đẩy dữ liệu qua `tauri::ipc::Channel<MessageStreamEvent>`. Mô hình event học theo Kafbat (`TopicMessageEventDTO`): `Phase` (đang tạo consumer / đang poll partition nào), `Messages` (batch), `Consuming` (bytesConsumed, messagesConsumed, elapsedMs, **filterApplyErrors**), `Done` (kèm `next_cursor` nếu còn dữ liệu).
+1. **Không mở HTTP port nội bộ**: Frontend gọi Rust qua Tauri IPC (`invoke`). Khi stream message, Rust đẩy dữ liệu qua `tauri::ipc::Channel<MessageStreamEvent>`. Mô hình event gồm: `Phase` (đang tạo consumer / đang poll partition nào), `Messages` (batch), `Consuming` (bytesConsumed, messagesConsumed, elapsedMs, **filterApplyErrors**), `Done` (kèm `next_cursor` nếu còn dữ liệu).
    * **Gom batch & throttle**: Gửi theo lô (ví dụ mỗi 100 ms hoặc 500 message, cái nào đến trước) thay vì từng message, để tránh nghẽn IPC/serialize.
    * **Cắt value lớn**: Value > ngưỡng (mặc định 64 KB) chỉ gửi bản preview + cờ `truncated`; FE gọi `get_message_full(partition, offset)` khi người dùng mở chi tiết.
-   * **Backpressure**: Nếu FE chưa xử lý kịp (Pause / tab ẩn), backend tạm dừng poll (`pause()` partition) thay vì dồn RAM. (Kafbat giới hạn cứng Live Tail 20 msg/s lên UI — ta làm tốt hơn nhờ gom batch.)
-   * **Polling throttle theo cluster** (học từ `PollingThrottler`): tùy chọn giới hạn bytes/giây khi đọc message, chia sẻ giữa mọi phiên đọc của cùng cluster — bảo vệ broker Prod khỏi bị "hút" băng thông khi quét lớn.
+   * **Backpressure**: Nếu FE chưa xử lý kịp (Pause / tab ẩn), backend tạm dừng poll (`pause()` partition) thay vì dồn RAM, đồng thời gom batch cho Live Tail để đạt throughput cao mà không giật UI.
+   * **Polling throttle theo cluster**: tùy chọn giới hạn bytes/giây khi đọc message, chia sẻ giữa mọi phiên đọc của cùng cluster — bảo vệ broker Prod khỏi bị "hút" băng thông khi quét lớn.
 2. **Quản lý vòng đời Stream (`CancellationToken`)**: Mỗi phiên đọc message gán 1 `stream_id` lưu trong `AppState`. Khi Stop / đổi tab / đóng cửa sổ, FE gọi `cancel_stream(stream_id)`; backend cũng tự hủy khi `Channel` bị drop (FE reload) và có timeout tối đa cho mỗi phiên scan.
-3. **Message Browser không được "ghi" lên cluster**: Consumer dùng `assign()` + `seek()` (không `subscribe()`), `enable.auto.commit=false`, `enable.auto.offset.store=false`, `allow.auto.create.topics=false`, không gọi `commit`, không join group → **không tạo consumer group rác, không commit offset, không vô tình tạo topic trên Prod**. Đặt `client.id` nhận diện được (`kafka-ui-browser-<ts>`, admin: `kafka-ui-admin-<ts>-<seq>`) để SRE biết kết nối đến từ đâu. Cho phép chọn `isolation.level` (`read_uncommitted` mặc định / `read_committed`). Đây đúng là cách Kafbat làm (`ConsumerGroupService.createConsumer`, `EnhancedConsumer` ném lỗi nếu gọi `subscribe`).
+3. **Message Browser không được "ghi" lên cluster**: Consumer dùng `assign()` + `seek()` (không `subscribe()`), `enable.auto.commit=false`, `enable.auto.offset.store=false`, `allow.auto.create.topics=false`, không gọi `commit`, không join group → **không tạo consumer group rác, không commit offset, không vô tình tạo topic trên Prod**. Đặt `client.id` nhận diện được (`kafka-ui-browser-<ts>`, admin: `kafka-ui-admin-<ts>-<seq>`) để SRE biết kết nối đến từ đâu. Cho phép chọn `isolation.level` (`read_uncommitted` mặc định / `read_committed`).
 4. **Production Guard tại tầng Backend Rust (type-state)**: Command ghi chỉ nhận được `WritableCluster` qua `cluster.writable()?` (trả lỗi `ReadOnlyCluster` nếu bật Read-Only). Như vậy **không thể quên** kiểm tra — compiler bắt buộc. Áp dụng cho mọi thao tác ghi: topic/partition/config, produce/replay, purge/delete records, reset/xóa offsets, xóa consumer group, ACL/quota/SCRAM, Schema Registry, Kafka Connect. Với Replay sang cluster khác, guard kiểm tra **cluster đích**.
 5. **Bí mật không bao giờ đi lên Frontend**: FE chỉ nhận `has_password: true`; khi sửa profile, ô mật khẩu để trống = giữ nguyên. Log, export config, hiển thị broker/topic/connector config luôn che secret theo pattern của `KafkaConfigSanitizer`: `sasl.jaas.config`, `ssl.*password`, `basic.auth.user.info`, `password`, `secret`, `token`, `key`, `.*credentials.*`, `passphrase`, `aws.access.*`, `aws.secret.*`, `aws.session.*`, `connection.uri` (không phân biệt hoa thường; pattern không phải regex được khớp dạng hậu tố). **Ngoại lệ**: giá trị là tham chiếu config provider `${provider:path:key}` thì không che (vì không chứa secret thật).
 6. **Metadata cache nền** (học từ `StatisticsCache` + `ClustersStatisticsScheduler`): mỗi cluster đang mở có 1 task nền refresh định kỳ (mặc định 30 s, cấu hình được) snapshot gồm brokers, topics, partition offsets (earliest/latest), consumer group offsets. Danh sách Topics/Consumer Groups/Lag đọc từ snapshot → hiển thị tức thì; thao tác ghi thì invalidate snapshot liên quan. Chỉ refresh cluster đang có tab mở để không tạo tải vô ích.
@@ -179,7 +177,7 @@ kafka-ui-rust/
 * [ ] **Spike build `rdkafka` trên CI cả 3 OS** (macOS arm64/x64, Windows MSVC, Linux x64/arm64) với SSL + SASL + Zstd; đo kích thước binary.
 * [ ] **Spike FFI `rdkafka-sys`**: gọi thử `DescribeConsumerGroups` + `ListOffsets`; **Spike `kafka-protocol`**: gọi `DescribeLogDirs` qua SASL_SSL/SCRAM → quyết định phạm vi crate `kafka-wire`.
 * [ ] **Spike `cel-interpreter`**: benchmark filter 100k message JSON, kiểm tra hàm chuẩn cần dùng.
-* [ ] `docker-compose.dev.yml`: Kafka KRaft (listeners PLAINTEXT + SASL_SSL/SCRAM), Schema Registry, Kafka Connect + script sinh cert và seed dữ liệu test. Tận dụng các file mẫu trong `kafbat/documentation/compose/` (SSL, SASL, Connect, Protobuf, subject strategy) làm điểm xuất phát.
+* [ ] `docker-compose.dev.yml`: Kafka KRaft (listeners PLAINTEXT + SASL_SSL/SCRAM), Schema Registry, Kafka Connect + script sinh cert và seed dữ liệu test.
 * [ ] `app-storage` (config có version, keyring + fallback, logging `tracing` có che secret).
 * [ ] Khung UI Desktop: Sidebar cluster, Multi-tab bar, Dark/Light theme, Command Palette.
 * [ ] CI cơ bản: `cargo fmt`, `clippy -D warnings`, `cargo test`, `cargo deny`, `eslint`, `tsc`, `vitest`, kiểm tra `bindings.ts` không lệch.
@@ -194,12 +192,12 @@ kafka-ui-rust/
 
 #### 1.1. Multi-Cluster Connection Manager & Dashboard
 * [P0] Thêm / Sửa / Xóa / Duplicate profile kết nối; [P1] Import-Export (export mặc định **không kèm secret**).
-* [P1] **Import từ cấu hình có sẵn** → giảm rào cản chuyển đổi:
-  * `application.yml` / `config.yml` của Kafbat/Provectus Kafka UI (`kafka.clusters[]`: `name`, `bootstrapServers`, `properties` (librdkafka-compatible phần lớn), `consumerProperties`, `producerProperties`, `ssl.truststoreLocation/Password`, `schemaRegistry`, `schemaRegistryAuth`, `schemaRegistrySsl`, `kafkaConnect[]`, `ksqldbServer`, `defaultKeySerde`, `defaultValueSerde`, `pollingThrottleRate`, `readOnly`) và dạng biến môi trường `KAFKA_CLUSTERS_0_*` trong docker-compose. Map các property Java (`sasl.jaas.config`) sang librdkafka (`sasl.username`/`sasl.password`), secret đẩy thẳng vào Keychain.
+* [P1] **Import / Export cấu hình cluster**:
+  * YAML (`clusters.yml` / `application.yml` với `kafka.clusters[]`: `name`, `bootstrapServers`, `properties`, `consumerProperties`, `producerProperties`, `ssl.truststoreLocation/Password`, `schemaRegistry`, `schemaRegistryAuth`, `schemaRegistrySsl`, `kafkaConnect[]`, `ksqldbServer`, `defaultKeySerde`, `defaultValueSerde`, `pollingThrottleRate`, `readOnly`) và biến môi trường `KAFKA_CLUSTERS_0_*`. Tự động map các property Java (`sasl.jaas.config`) sang librdkafka (`sasl.username`/`sasl.password`), secret đẩy thẳng vào Keychain.
   * File `client.properties` của Kafka CLI.
   * Truststore/keystore JKS không được librdkafka hỗ trợ → hướng dẫn/convert sang PEM hoặc PKCS12.
 * [P0] Bảo mật: `PLAINTEXT`, `SSL` (CA/Cert/Key PEM hoặc PKCS12, tùy chọn tắt hostname verification có cảnh báo), `SASL_PLAINTEXT`, `SASL_SSL` (`PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, `OAUTHBEARER` — OIDC client-credentials). Ô **"Advanced librdkafka properties"** (key/value) cho các trường hợp đặc biệt.
-* [P0] **Test Connection**: thời gian phản hồi, Cluster ID, số broker, Controller; phiên bản Kafka xác định như Kafbat: đọc broker config `inter.broker.protocol.version`, nếu không có (KRaft / Kafka 4.x) thì dùng finalized feature `metadata.version`; nếu bị chặn quyền `DescribeConfigs` thì suy luận từ ApiVersions (hiển thị dạng "≥ 3.7"). Lỗi trả về phải rõ ràng: DNS, TCP, TLS handshake, SASL auth, `advertised.listeners` không truy cập được (lỗi rất phổ biến — có gợi ý khắc phục).
+* [P0] **Test Connection**: thời gian phản hồi, Cluster ID, số broker, Controller; xác định phiên bản Kafka bằng cách đọc broker config `inter.broker.protocol.version`, nếu không có (KRaft / Kafka 4.x) thì dùng finalized feature `metadata.version`; nếu bị chặn quyền `DescribeConfigs` thì suy luận từ ApiVersions (hiển thị dạng "≥ 3.7"). Lỗi trả về phải rõ ràng: DNS, TCP, TLS handshake, SASL auth, `advertised.listeners` không truy cập được (lỗi rất phổ biến — có gợi ý khắc phục).
 * [P0] **Production Guard**: nhãn màu môi trường (`Local` / `Dev` / `Staging` / `Prod`) hiển thị trên tab, title bar và status bar; bật **Read-Only Mode** cho từng cluster (mặc định BẬT khi chọn `Prod`). Thao tác phá hủy trên cluster không phải Read-Only yêu cầu **gõ lại tên topic/group/cluster** để xác nhận.
 * [P0] **Cluster Overview**: Online/Offline, số broker, Controller ID, tổng topics/partitions, cảnh báo `Under-Replicated` / `Offline` / `Under-MinISR` Partitions.
 * [P1] Tự động reconnect + hiển thị trạng thái kết nối trên status bar; đóng kết nối cluster không dùng sau X phút.
@@ -222,7 +220,7 @@ kafka-ui-rust/
 
 #### 1.4. Message Browser & Producer *(Ưu tiên chất lượng cao nhất)*
 * **Chế độ đọc** [P0]:
-  * Các chế độ giống contract Kafbat (`PollingMode`): `EARLIEST`, `LATEST`, `FROM_OFFSET`, `TO_OFFSET`, `FROM_TIMESTAMP`, `TO_TIMESTAMP`, `TAILING`. Page size mặc định 100, tối đa cấu hình được (Kafbat: 500).
+  * Các chế độ đọc (`PollingMode`): `EARLIEST`, `LATEST`, `FROM_OFFSET`, `TO_OFFSET`, `FROM_TIMESTAMP`, `TO_TIMESTAMP`, `TAILING`. Page size mặc định 100, tối đa cấu hình được (mặc định 500).
   * **Thuật toán backward** (`LATEST`, `TO_*` — theo `BackwardEmitter` + `RangePollingEmitter`): mỗi vòng, `per_partition = ceil(page_size / số partition còn dữ liệu)`; với mỗi partition lấy range `[max(begin, to - per_partition), to)`; `assign` + `seek(from)`, poll đến khi `position ≥ to` thì `pause` partition đó; vòng sau lấy `to = from` cũ; dừng khi đủ page hoặc mọi partition chạm `begin`.
   * **Thuật toán forward** (`EARLIEST`, `FROM_*`): seek tới offset bắt đầu, poll tới khi đủ page hoặc chạm end offset ban đầu (`assignedPartitionsFullyPolled`).
   * **Sắp xếp kết quả** (`sortForSending`): trong cùng partition giữ thứ tự offset, giữa các partition merge-sort theo timestamp.
@@ -238,8 +236,8 @@ kafka-ui-rust/
   * Metadata: partition, offset, kích thước key/value, compression, leader epoch.
 * **Bộ lọc & Tìm kiếm**:
   * [P0] Substring / Regex trên Key, Value, Headers.
-  * [P0] Substring search như Kafbat (`containsStringFilter`): khớp cả chuỗi gốc **và** dạng JSON-escaped của ký tự non-ASCII (`\u00E9` / `\u00e9`) — quan trọng với tiếng Việt khi producer escape unicode trong JSON.
-  * [P1] **Smart Filter CEL** với biến **đúng như Kafbat** (`MessageFilters`) để người dùng copy filter qua lại: `record.key` / `record.value` (dyn — parse JSON nếu được, ngược lại là string), `record.keyAsText`, `record.valueAsText`, `record.headers` (`map<string,string>`), `record.partition`, `record.offset`, `record.timestampMs`. Ví dụ: `record.value.status == "FAILED" && record.headers["region"] == "ap-southeast-1"`. Kết quả không phải boolean → lỗi. Số JSON parse thành int64 (như `USE_LONG_FOR_INTS`).
+  * [P0] Substring search hỗ trợ khớp cả chuỗi gốc **và** dạng JSON-escaped của ký tự non-ASCII (`\u00E9` / `\u00e9`) — quan trọng với tiếng Việt khi producer escape unicode trong JSON.
+  * [P1] **Smart Filter CEL** với các biến chuẩn trên `record`: `record.key` / `record.value` (dyn — parse JSON nếu được, ngược lại là string), `record.keyAsText`, `record.valueAsText`, `record.headers` (`map<string,string>`), `record.partition`, `record.offset`, `record.timestampMs`. Ví dụ: `record.value.status == "FAILED" && record.headers["region"] == "ap-southeast-1"`. Kết quả không phải boolean → lỗi. Số JSON parse thành int64.
   * [P1] **Test filter** trên 1 message mẫu trước khi chạy (như `SmartFilterTestExecution`), báo lỗi cú pháp tại chỗ; khi chạy, lỗi đánh giá trên từng message được **đếm** (`filterApplyErrors`) chứ không dừng cả phiên.
   * [P1] **Saved Filters** theo topic/cluster.
 * **Built-in SerDe**:
@@ -252,7 +250,7 @@ kafka-ui-rust/
   * [P0] Form Produce: Key, Value (CodeMirror JSON editor), Headers, chọn Partition hoặc auto-partition theo Key, gửi tombstone (value null); [P1] tùy chọn `acks`, compression, idempotence.
   * [P1] **Saved Payload Templates**.
   * [P1] **Batch Produce** từ file JSONL/JSON array (có preview, progress, dừng giữa chừng, báo lỗi theo dòng).
-  * [P0] **Purge / Delete Records** toàn bộ hoặc theo các partition được chọn, hoặc tới offset chỉ định: như Kafbat (`deleteTopicMessages`) — lấy latest offset của các partition **không rỗng** rồi gọi `DeleteRecords`. Topic chỉ `cleanup.policy=compact` không hỗ trợ → báo rõ và gợi ý **Recreate topic**. Xác nhận bằng cách gõ tên topic, bị chặn khi Read-Only.
+  * [P0] **Purge / Delete Records** toàn bộ hoặc theo các partition được chọn, hoặc tới offset chỉ định: lấy latest offset của các partition **không rỗng** rồi gọi `DeleteRecords`. Topic chỉ `cleanup.policy=compact` không hỗ trợ → báo rõ và gợi ý **Recreate topic**. Xác nhận bằng cách gõ tên topic, bị chặn khi Read-Only.
   * Produce: validate partition tồn tại (`partition < số partition`), key/value null là hợp lệ.
   * [P1] **Diff 2 Messages** (JSON side-by-side).
   * [P1] **Copy / Replay Message** sang topic/cluster khác (giữ nguyên key/headers/raw bytes; tùy chọn giữ timestamp). Guard áp dụng theo cluster đích.
@@ -323,34 +321,7 @@ kafka-ui-rust/
 
 ---
 
-## 5. Bản đồ đối chiếu với mã nguồn Kafbat UI (Java)
-
-Tra cứu trong `/Users/mac/Downloads/Code/OpenSource/kafbat` để tránh sót edge case:
-
-| Chức năng cần triển khai | File tham khảo trong Kafbat UI |
-| :--- | :--- |
-| API Contracts & Models | `contract-typespec/api/*.tsp` (`topics.tsp`, `messages.tsp`, `consumer-groups.tsp`, `brokers.tsp`, `schemas.tsp`, `kafka-connect.tsp`, `acls.tsp`, `quotas.tsp`) |
-| Polling / Streaming Message (Forward, Backward, Tailing, Range, Cursor) | `api/src/main/java/io/kafbat/ui/emitter/` (`ForwardEmitter.java`, `BackwardEmitter.java`, `TailingEmitter.java`, `RangePollingEmitter.java`, `SeekOperations.java`) |
-| Lọc Message (CEL & Substring) | `api/src/main/java/io/kafbat/ui/emitter/MessageFilters.java` |
-| Tính Lag & Reset Offsets | `api/src/main/java/io/kafbat/ui/service/ConsumerGroupService.java`, `OffsetsResetService.java` |
-| Quản trị Topic, Broker, LogDirs, Config Sanitizer | `api/src/main/java/io/kafbat/ui/service/TopicsService.java`, `BrokerService.java`, `ReactiveAdminClient.java`, `KafkaConfigSanitizer.java` |
-| Built-in SerDe & `__consumer_offsets` | `api/src/main/java/io/kafbat/ui/serdes/builtin/` (`ConsumerOffsetsSerde.java`, `ProtobufFileSerde.java`, `AvroEmbeddedSerde.java`, `MessagePackSerde.java`, `sr/`) |
-| Schema Registry & Kafka Connect | `api/src/main/java/io/kafbat/ui/service/SchemaRegistryService.java`, `KafkaConnectService.java` |
-| Consumer cho Message Browser (props, cấm subscribe) | `api/src/main/java/io/kafbat/ui/service/ConsumerGroupService.java#createConsumer`, `emitter/EnhancedConsumer.java` |
-| Offset bắt đầu / partition rỗng, Cursor phân trang, Throttle | `emitter/OffsetsInfo.java`, `emitter/Cursor.java`, `service/PollingCursorsStorage.java`, `emitter/PollingThrottler.java`, `emitter/MessagesProcessing.java` (sort/merge), `service/MessagesService.java` (page size, delete records, produce) |
-| Phát hiện năng lực cluster & phiên bản | `service/ReactiveAdminClient.java` (`SupportedFeature`, `ConfigRelatedInfo`), `service/FeatureService.java` |
-| Metadata cache nền | `service/StatisticsCache.java`, `service/StatisticsService.java`, `service/ClustersStatisticsScheduler.java` |
-| ACL presets & CSV sync, Client Quotas | `service/acl/AclsService.java`, `service/acl/AclCsv.java`, `service/quota/ClientQuotaService.java` |
-| Topic Analysis (Phase 3) | `service/analyze/TopicAnalysisService.java`, `TopicAnalysisStats.java` |
-| Đăng ký SerDe, fallback, SerDe theo topic, MM2 | `serdes/SerdesInitializer.java`, `serdes/builtin/mm2/`, `ProtobufRawSerde.java`, `UuidBinarySerde.java` |
-| Cấu hình cluster (để viết importer) | `api/src/main/java/io/kafbat/ui/config/ClustersProperties.java` |
-| Môi trường dev mẫu (SSL, SASL, Connect, Protobuf, subject strategy) | `documentation/compose/` (`kafka-ssl.yml`, `ui-sasl.yaml`, `kafka-connect/`, `proto/`, `ssl/`, `subject-strategy-demo/`, `ui-serdes.yaml`, `cluster-sr-auth.yaml`) |
-
-> Các đường dẫn `emitter/`, `service/`, `serdes/` ở trên tương đối với `api/src/main/java/io/kafbat/ui/` — đã xác minh tồn tại (12/2026).
-
----
-
-## 6. Rủi ro kỹ thuật & Hướng xử lý
+## 5. Rủi ro kỹ thuật & Hướng xử lý
 
 1. **Build `rdkafka` (`librdkafka`) đa nền tảng**:
    * Dùng feature `cmake-build` + `ssl-vendored` (+ `zstd`, `libz`), kiểm thử CI từ **Phase 0** trên cả 3 OS.
@@ -376,7 +347,7 @@ Tra cứu trong `/Users/mac/Downloads/Code/OpenSource/kafbat` để tránh sót 
 
 ---
 
-## 7. Kế hoạch Kiểm thử & Đóng gói phát hành (CI/CD)
+## 6. Kế hoạch Kiểm thử & Đóng gói phát hành (CI/CD)
 
 ### 7.1. Kiểm thử
 * **Unit Tests (`cargo test`)**: `serde-engine` (snapshot `insta`), `filter` (CEL/Regex), `app-storage` (migration, fallback secret), parser `kafka-wire`, Read-Only Guard, thuật toán backward/seek (property test với `proptest`).
@@ -403,7 +374,7 @@ Tra cứu trong `/Users/mac/Downloads/Code/OpenSource/kafbat` để tránh sót 
 
 ---
 
-## 8. Điểm bắt đầu cho Session triển khai tiếp theo
+## 7. Điểm bắt đầu cho Session triển khai tiếp theo
 
 Khi mở session mới tại thư mục `kafka-ui-rust`, bắt đầu theo thứ tự:
 1. Đọc `plan.md` này để nắm bối cảnh, kiến trúc và các quyết định đã chốt ở mục 9.
@@ -413,14 +384,14 @@ Khi mở session mới tại thư mục `kafka-ui-rust`, bắt đầu theo thứ
 
 ---
 
-## 9. Các quyết định đã chốt
+## 8. Các quyết định đã chốt
 
 | Hạng mục | Quyết định | Ghi chú |
 | :--- | :--- | :--- |
 | **Tên ứng dụng** | **Kafka UI** (`kafka-ui`) | Tên hiển thị cửa sổ/app: `Kafka UI`; tên gói/binary: `kafka-ui`. |
 | **Bundle Identifier** | `dev.kafkaui.desktop` | Dùng thống nhất cho Tauri, đường dẫn OS AppData và OS Keychain service. |
-| **License** | **Apache-2.0** | Đồng bộ với mã nguồn tham khảo Kafbat UI; cấu hình `cargo-deny` kiểm tra license tương thích. |
-| **Phiên bản Kafka** | **2.3 → 4.x** (tương đương Kafbat) | Phát hiện tính năng qua `SupportedFeature` để degrade nhẹ trên broker cũ; kiểm thử CI chính trên 3.6 → 4.x KRaft + Redpanda. |
+| **License** | **Apache-2.0** | Cấu hình `cargo-deny` kiểm tra license tương thích. |
+| **Phiên bản Kafka** | **2.3 → 4.x** | Phát hiện tính năng qua `SupportedFeature` để degrade nhẹ trên broker cũ; kiểm thử CI chính trên 3.6 → 4.x KRaft + Redpanda. |
 | **Ký số & Notarization** | Chưa bật ở giai đoạn đầu (unsigned / ad-hoc) | Hoạt động bình thường trên máy dev & máy khác (kèm hướng dẫn Gatekeeper/SmartScreen); thêm ký số khi phát hành rộng rãi. |
 | **Kerberos (`GSSAPI`)** | **Chưa bật ở MVP** — giữ ở Phase 3 (feature flag) | Chỉ cần ở cụm doanh nghiệp cũ dùng KDC/Active Directory; Kafka hiện đại dùng `SSL`/`SASL PLAIN`/`SCRAM`/`OAUTHBEARER` đã có sẵn ở Phase 1. |
 | **Chế độ Portable** | **Tùy chọn nhẹ [P2]** | Hỗ trợ `KAFKA_UI_CONFIG_DIR` / `portable.marker` trong `app-storage` (đơn giản, không tăng độ phức tạp); mặc định dùng thư mục chuẩn OS. |

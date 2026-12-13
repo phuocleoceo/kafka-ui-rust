@@ -9,9 +9,7 @@ interface Props {
 }
 
 export const ImportExportModal: React.FC<Props> = ({ open, onClose, onImported }) => {
-  const [format, setFormat] = useState<"kafbat_yaml" | "client_properties" | "kafbat_env">(
-    "kafbat_yaml"
-  );
+  const [format, setFormat] = useState<"yaml" | "client_properties" | "env">("yaml");
   const [content, setContent] = useState("");
   const [defaultName, setDefaultName] = useState("Imported Cluster");
   const [exportedYaml, setExportedYaml] = useState("");
@@ -51,7 +49,7 @@ export const ImportExportModal: React.FC<Props> = ({ open, onClose, onImported }
         <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
           <div className="space-y-2">
             <div className="font-semibold flex items-center gap-1.5">
-              <Upload className="h-3.5 w-3.5 text-primary" /> Import from Kafbat / Kafka CLI
+              <Upload className="h-3.5 w-3.5 text-primary" /> Import Cluster Configuration
             </div>
             <div className="flex gap-2">
               <select
@@ -59,9 +57,9 @@ export const ImportExportModal: React.FC<Props> = ({ open, onClose, onImported }
                 onChange={(e) => setFormat(e.target.value as typeof format)}
                 className="rounded border border-border bg-background px-2.5 py-1.5"
               >
-                <option value="kafbat_yaml">Kafbat / Provectus application.yml</option>
+                <option value="yaml">Cluster Profiles YAML (clusters.yml)</option>
                 <option value="client_properties">Kafka CLI client.properties</option>
-                <option value="kafbat_env">Docker Compose KAFKA_CLUSTERS_0_* env</option>
+                <option value="env">Environment Variables (KAFKA_CLUSTERS_0_*)</option>
               </select>
               {format === "client_properties" && (
                 <input

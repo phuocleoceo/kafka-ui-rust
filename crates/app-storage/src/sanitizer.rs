@@ -5,7 +5,7 @@ use regex::Regex;
 
 pub const MASKED_VALUE: &str = "******";
 
-/// Exact patterns derived from Kafbat `KafkaConfigSanitizer`:
+/// Sensitive Kafka configuration key patterns:
 /// Regex patterns match anywhere (case-insensitive), literal patterns match as suffix (case-insensitive).
 /// Values referencing external config providers `${provider:path:key}` are exempted.
 const REGEX_PATTERNS: &[&str] = &[

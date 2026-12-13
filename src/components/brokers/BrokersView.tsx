@@ -132,7 +132,7 @@ export const BrokersView: React.FC<Props> = ({ clusterView }) => {
               <select
                 value={activeBrokerId ?? ""}
                 onChange={(e) => setSelectedBrokerId(Number(e.target.value))}
-                className="rounded border border-border bg-card px-2.5 py-1.5"
+                className="rounded border border-border bg-background px-2.5 py-1.5"
               >
                 {brokersQ.data?.map((b) => (
                   <option key={b.id} value={b.id}>

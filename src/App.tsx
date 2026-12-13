@@ -110,7 +110,7 @@ export const App: React.FC = () => {
               onClick={() => setImportModalOpen(true)}
               className="flex items-center gap-1.5 rounded-md border border-border bg-card px-4 py-2 hover:bg-muted"
             >
-              <Upload className="h-4 w-4" /> Import Kafbat YAML / CLI Properties
+              <Upload className="h-4 w-4" /> Import YAML / CLI Properties
             </button>
           </div>
         </div>

@@ -20,8 +20,8 @@ pub struct ImportedClusterResult {
     pub warnings: Vec<String>,
 }
 
-/// Import clusters from Kafbat/Provectus `application.yml` or `config.yml`.
-pub fn import_from_kafbat_yaml(yaml_content: &str) -> Result<Vec<ImportedClusterResult>> {
+/// Import clusters from YAML configuration (`clusters.yml` / `application.yml`).
+pub fn import_from_yaml(yaml_content: &str) -> Result<Vec<ImportedClusterResult>> {
     let root: serde_yml::Value = serde_yml::from_str(yaml_content)?;
     let clusters_val = root
         .get("kafka")
@@ -127,7 +127,7 @@ pub fn import_from_kafbat_yaml(yaml_content: &str) -> Result<Vec<ImportedCluster
         }
         apply_kafka_properties(&mut profile, &flat_props, &mut secrets, &mut warnings);
 
-        // SSL block in Kafbat
+        // Optional SSL truststore block
         if let Some(ssl) = item.get("ssl") {
             if let Some(ts) = ssl.get("truststoreLocation").and_then(|v| v.as_str()) {
                 check_jks_warning(ts, &mut warnings);
@@ -176,10 +176,8 @@ pub fn import_from_client_properties(
     })
 }
 
-/// Import clusters from Kafbat Docker Compose env vars (`KAFKA_CLUSTERS_0_NAME=...`, etc.).
-pub fn import_from_kafbat_env(
-    env_vars: &BTreeMap<String, String>,
-) -> Result<Vec<ImportedClusterResult>> {
+/// Import clusters from environment variables (`KAFKA_CLUSTERS_0_NAME=...`, etc.).
+pub fn import_from_env(env_vars: &BTreeMap<String, String>) -> Result<Vec<ImportedClusterResult>> {
     let re = Regex::new(r"^KAFKA_CLUSTERS_(\d+)_(.+)$").unwrap();
     let mut indexed: BTreeMap<usize, BTreeMap<String, String>> = BTreeMap::new();
 
@@ -414,7 +412,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn imports_kafbat_yaml_with_jaas_and_jks_warning() {
+    fn imports_yaml_with_jaas_and_jks_warning() {
         let yaml = r#"
 kafka:
   clusters:
@@ -430,7 +428,7 @@ kafka:
         sasl.jaas.config: 'org.apache.kafka.common.security.scram.ScramLoginModule required username="alice" password="alice-pw";'
         ssl.truststore.location: /etc/kafka/truststore.jks
 "#;
-        let imported = import_from_kafbat_yaml(yaml).unwrap();
+        let imported = import_from_yaml(yaml).unwrap();
         assert_eq!(imported.len(), 1);
         let res = &imported[0];
         assert_eq!(res.profile.name, "prod-payments");
