@@ -4,43 +4,65 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   release-build:
-    name: Build Tauri Bundle (${{ matrix.platform }})
+    name: Build Tauri Bundle (${{ matrix.platform }} / ${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-latest
-            args: --target aarch64-apple-darwin
+            target: aarch64-apple-darwin
           - platform: macos-latest
-            args: --target x86_64-apple-darwin
+            target: x86_64-apple-darwin
           - platform: windows-latest
-            args: --target x86_64-pc-windows-msvc
+            target: x86_64-pc-windows-msvc
           - platform: ubuntu-22.04
-            args: --target x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ contains(matrix.args, 'x86_64-apple-darwin') && 'x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.target }}
+
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
       - name: Install Linux system libs
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf cmake libssl-dev pkg-config libsecret-1-dev
-      - run: npm ci
-      - uses: tauri-apps/tauri-action@v0
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            cmake \
+            libssl-dev \
+            pkg-config \
+            libsecret-1-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and upload Tauri bundles
+        uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -49,4 +71,4 @@ jobs:
           releaseBody: "Standalone cross-platform Kafka UI Desktop release. Note: preview builds are unsigned — see README.md for macOS Gatekeeper / Windows SmartScreen instructions."
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+          args: --target ${{ matrix.target }}
