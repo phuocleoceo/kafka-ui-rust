@@ -115,14 +115,13 @@ npm install
 # Chạy trực tiếp ở chế độ dev
 npm run tauri dev
 
-# Build .deb, .rpm và .AppImage
+# Build .deb và .rpm
 npm run tauri build
 ```
 
 * File đầu ra nằm tại:
   * `src-tauri/target/release/bundle/deb/`
   * `src-tauri/target/release/bundle/rpm/`
-  * `src-tauri/target/release/bundle/appimage/`
 
 ### 3.3. Lưu ý Keychain trên Linux headless / WSL
 Nếu môi trường Linux không có GNOME Keyring hoặc KWallet đang chạy, ứng dụng tự động dùng chế độ **Session Memory** (không bao giờ lưu mật khẩu dạng plaintext). Để lưu mật khẩu mã hóa trên đĩa, vào tab **Settings → Encrypted Secret Vault Fallback** và tạo master password (mã hóa PBKDF2-HMAC-SHA256 + AES-256-GCM).
@@ -134,7 +133,7 @@ Nếu môi trường Linux không có GNOME Keyring hoặc KWallet đang chạy,
 Bạn không cần có đủ cả 3 máy vật lý để tạo bộ cài. Workflow [.github/workflows/release.yml](.github/workflows/release.yml) đã được cấu hình sẵn để build song song cho:
 * `macos-latest`: `aarch64-apple-darwin` (Apple Silicon) & `x86_64-apple-darwin` (Intel) → `.dmg` / `.app`
 * `windows-latest`: `x86_64-pc-windows-msvc` → `.msi` / `.exe`
-* `ubuntu-22.04`: `x86_64-unknown-linux-gnu` → `.deb` / `.rpm` / `.AppImage`
+* `ubuntu-22.04`: `x86_64-unknown-linux-gnu` → `.deb` / `.rpm`
 
 ### Cách kích hoạt release
 ```bash
