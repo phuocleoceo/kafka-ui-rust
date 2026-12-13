@@ -195,9 +195,7 @@ pub fn create_readonly_browser_consumer(
     isolation_level: &str,
 ) -> Result<BaseConsumer<BrokerRewriteContext>> {
     let mut cfg = build_rdkafka_config(&handle.profile, handle.secrets(), "browser")?;
-    let has_group_id = cfg
-        .get("group.id")
-        .is_some_and(|g| !g.trim().is_empty());
+    let has_group_id = cfg.get("group.id").is_some_and(|g| !g.trim().is_empty());
     if !has_group_id {
         cfg.set("group.id", DEFAULT_BROWSER_GROUP_ID);
     }
