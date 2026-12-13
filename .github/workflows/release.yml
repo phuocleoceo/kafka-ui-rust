@@ -68,7 +68,33 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Kafka UI v__VERSION__"
-          releaseBody: "Standalone cross-platform Kafka UI Desktop release. Note: preview builds are unsigned — see README.md for macOS Gatekeeper / Windows SmartScreen instructions."
+          releaseBody: |
+            Standalone cross-platform Kafka UI Desktop release.
+
+            ### Installation Notes (Unsigned Preview Builds)
+
+            **macOS (Apple Silicon `aarch64.dmg` / Intel `x64.dmg`)**
+            Because preview builds are not yet signed with an Apple Developer ID, macOS Gatekeeper may show `"Kafka UI" is damaged and can't be opened`. Remove the quarantine flag in Terminal:
+            ```bash
+            # If you dragged Kafka UI.app to Applications:
+            xattr -cr "/Applications/Kafka UI.app"
+
+            # Or clear quarantine directly on the downloaded file in Downloads before opening:
+            xattr -cr ~/Downloads/Kafka.UI_*.dmg
+            ```
+
+            **Windows (`x64-setup.exe` / `x64_en-US.msi`)**
+            If Windows Defender SmartScreen displays a warning, click **More info → Run anyway**.
+
+            **Linux (`amd64.deb` / `x86_64.rpm`)**
+            No Gatekeeper/SmartScreen block. Install directly via package manager:
+            ```bash
+            # Ubuntu / Debian
+            sudo apt install ~/Downloads/Kafka.UI_*_amd64.deb
+
+            # Fedora / RHEL
+            sudo dnf install ~/Downloads/Kafka.UI-*.x86_64.rpm
+            ```
           releaseDraft: true
           prerelease: false
           args: --target ${{ matrix.target }}

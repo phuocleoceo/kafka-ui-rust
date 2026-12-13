@@ -48,5 +48,6 @@ npm run tauri dev
 
 ## Note on Unsigned Preview Builds
 Preview builds are currently unsigned/ad-hoc:
-- **macOS**: If Gatekeeper warns on launch, run `xattr -cr "/Applications/Kafka UI.app"` or Right-Click → Open.
-- **Windows**: Click **More info → Run anyway** in the SmartScreen prompt.
+- **macOS**: Gatekeeper may report `"Kafka UI" is damaged and can't be opened` when downloaded via a browser. Run `xattr -cr "/Applications/Kafka UI.app"` (after dragging to Applications) or `xattr -cr ~/Downloads/Kafka.UI_*.dmg` before opening.
+- **Windows**: Click **More info → Run anyway** in the Windows Defender SmartScreen prompt.
+- **Linux**: Not affected by unsigned-app blocks — install directly with `sudo apt install ~/Downloads/Kafka.UI_*_amd64.deb` or `sudo dnf install ~/Downloads/Kafka.UI-*.x86_64.rpm`.
