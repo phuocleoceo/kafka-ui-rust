@@ -382,7 +382,9 @@ async fn scan_all_topic_summaries(
             let estimated_total = parts
                 .iter()
                 .filter_map(|p| watermarks.get(&(t.name.clone(), p.id)))
-                .fold(0i64, |acc, (low, high)| acc.saturating_add((high - low).max(0)));
+                .fold(0i64, |acc, (low, high)| {
+                    acc.saturating_add((high - low).max(0))
+                });
             TopicSummary {
                 name: t.name.clone(),
                 is_internal: is_internal_topic(&t.name),

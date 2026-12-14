@@ -69,10 +69,18 @@ pub async fn list_clusters(state: State<'_, AppState>) -> CmdResult<Vec<ClusterP
         .clusters
         .iter()
         .map(|profile| {
-            let has_sasl_password =
-                has_secret(profile.sasl.as_ref().and_then(|s| s.password_secret_ref.as_deref()));
-            let has_tls_passphrase =
-                has_secret(profile.tls.as_ref().and_then(|t| t.passphrase_secret_ref.as_deref()));
+            let has_sasl_password = has_secret(
+                profile
+                    .sasl
+                    .as_ref()
+                    .and_then(|s| s.password_secret_ref.as_deref()),
+            );
+            let has_tls_passphrase = has_secret(
+                profile
+                    .tls
+                    .as_ref()
+                    .and_then(|t| t.passphrase_secret_ref.as_deref()),
+            );
             let sr = profile.schema_registry.as_ref();
             let has_sr_password = has_secret(sr.and_then(|s| s.password_secret_ref.as_deref()));
             let has_sr_bearer_token =

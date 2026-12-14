@@ -285,7 +285,12 @@ pub async fn produce_batch(
 
     let requests: Vec<(usize, ProduceMessageRequest)> = entries
         .into_iter()
-        .map(|(line, item)| (line, batch_entry_request(topic, &item, key_serde, value_serde)))
+        .map(|(line, item)| {
+            (
+                line,
+                batch_entry_request(topic, &item, key_serde, value_serde),
+            )
+        })
         .collect();
 
     // One metadata lookup for the whole batch, only if some entry pins a partition.

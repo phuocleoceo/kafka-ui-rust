@@ -1136,14 +1136,8 @@ fn decode_and_filter(
     ctx: &DecodeCtx<'_>,
     filter: &CompiledFilter,
 ) -> FilterOutcome {
-    let mut dto = decode_kafka_message(
-        msg,
-        &req.topic,
-        &req.key_serde,
-        &req.value_serde,
-        ctx,
-        true,
-    );
+    let mut dto =
+        decode_kafka_message(msg, &req.topic, &req.key_serde, &req.value_serde, ctx, true);
     match match_dto(filter, &dto, msg.offset()) {
         Ok(true) => {
             truncate_value(&mut dto, req.value_truncate_bytes);
@@ -1353,22 +1347,35 @@ mod tests {
     }
 
     fn positions(msgs: &[KafkaMessageDto]) -> Vec<(i32, String)> {
-        msgs.iter().map(|m| (m.partition, m.offset.clone())).collect()
+        msgs.iter()
+            .map(|m| (m.partition, m.offset.clone()))
+            .collect()
     }
 
     #[test]
     fn sort_keeps_partition_order_and_merges_by_timestamp() {
-        let msgs = || vec![dto(0, 5, 100), dto(1, 1, 50), dto(0, 4, 200), dto(1, 2, 300)];
+        let msgs = || {
+            vec![
+                dto(0, 5, 100),
+                dto(1, 1, 50),
+                dto(0, 4, 200),
+                dto(1, 2, 300),
+            ]
+        };
         let asc = sort_messages_for_sending(msgs(), false);
         let expected_asc = [(1, "1"), (0, "4"), (0, "5"), (1, "2")];
-        let expected_asc: Vec<(i32, String)> =
-            expected_asc.iter().map(|&(p, o)| (p, o.to_string())).collect();
+        let expected_asc: Vec<(i32, String)> = expected_asc
+            .iter()
+            .map(|&(p, o)| (p, o.to_string()))
+            .collect();
         assert_eq!(positions(&asc), expected_asc);
 
         let desc = sort_messages_for_sending(msgs(), true);
         let expected_desc = [(1, "2"), (0, "5"), (0, "4"), (1, "1")];
-        let expected_desc: Vec<(i32, String)> =
-            expected_desc.iter().map(|&(p, o)| (p, o.to_string())).collect();
+        let expected_desc: Vec<(i32, String)> = expected_desc
+            .iter()
+            .map(|&(p, o)| (p, o.to_string()))
+            .collect();
         assert_eq!(positions(&desc), expected_desc);
     }
 

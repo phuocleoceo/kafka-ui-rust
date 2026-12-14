@@ -10,9 +10,7 @@ use tokio::runtime::{Handle, RuntimeFlavor};
 /// thread, a plain OS thread, or a current-thread runtime in tests) it just runs the closure.
 pub fn run_blocking<R>(f: impl FnOnce() -> R) -> R {
     match Handle::try_current() {
-        Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(f)
-        }
+        Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
         _ => f(),
     }
 }

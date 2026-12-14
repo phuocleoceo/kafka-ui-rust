@@ -367,7 +367,10 @@ impl KafkaWireClient {
     /// Phase 1.2 [P1]: DescribeLogDirs across all cluster brokers (queried concurrently).
     pub async fn describe_log_dirs(&self) -> Result<Vec<BrokerLogDirInfo>> {
         let brokers = self.list_broker_endpoints().await?;
-        let targets = brokers.into_iter().map(|(id, addr)| (id, addr, ())).collect();
+        let targets = brokers
+            .into_iter()
+            .map(|(id, addr)| (id, addr, ()))
+            .collect();
         let responses = self
             .fan_out(targets, |client, addr, _| async move {
                 client
@@ -658,7 +661,10 @@ impl KafkaWireClient {
     /// holding back LSO).
     pub async fn list_transactions(&self) -> Result<Vec<TransactionSummary>> {
         let brokers = self.list_broker_endpoints().await?;
-        let targets = brokers.into_iter().map(|(id, addr)| (id, addr, ())).collect();
+        let targets = brokers
+            .into_iter()
+            .map(|(id, addr)| (id, addr, ()))
+            .collect();
         let responses = self
             .fan_out(targets, |client, addr, _| async move {
                 client
@@ -740,7 +746,10 @@ impl KafkaWireClient {
     /// Fails as a whole if any broker fails, so callers never show a silently partial list.
     pub async fn list_groups(&self) -> Result<Vec<ListedGroupInfo>> {
         let brokers = self.list_broker_endpoints().await?;
-        let targets = brokers.into_iter().map(|(id, addr)| (id, addr, ())).collect();
+        let targets = brokers
+            .into_iter()
+            .map(|(id, addr)| (id, addr, ()))
+            .collect();
         let responses = self
             .fan_out(targets, |client, addr, _| async move {
                 client

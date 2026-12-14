@@ -564,11 +564,20 @@ mod tests {
             value_text: Some(r#"{"status":"FAILED (a+b)"}"#),
             headers: &[],
         };
-        assert!(CompiledFilter::compile(&spec).unwrap().matches(&rec).unwrap());
+        assert!(CompiledFilter::compile(&spec)
+            .unwrap()
+            .matches(&rec)
+            .unwrap());
         spec.case_sensitive = true;
-        assert!(!CompiledFilter::compile(&spec).unwrap().matches(&rec).unwrap());
+        assert!(!CompiledFilter::compile(&spec)
+            .unwrap()
+            .matches(&rec)
+            .unwrap());
         spec.expression = "(a+b)".to_string();
         spec.case_sensitive = false;
-        assert!(CompiledFilter::compile(&spec).unwrap().matches(&rec).unwrap());
+        assert!(CompiledFilter::compile(&spec)
+            .unwrap()
+            .matches(&rec)
+            .unwrap());
     }
 }

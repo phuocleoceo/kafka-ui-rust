@@ -6,8 +6,8 @@ use rdkafka::message::Message;
 use rdkafka::{Offset, TopicPartitionList};
 use serde::{Deserialize, Serialize};
 
-use crate::browser::create_readonly_browser_consumer;
 use crate::admin::fetch_watermarks_batch;
+use crate::browser::create_readonly_browser_consumer;
 use crate::cluster::ClusterHandle;
 use crate::error::{KafkaUiError, Result};
 

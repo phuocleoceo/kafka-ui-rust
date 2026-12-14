@@ -210,7 +210,10 @@ mod tests {
     #[test]
     fn rewrites_exact_and_host_only_addrs() {
         let mut broker_rewrites = BTreeMap::new();
-        broker_rewrites.insert("b1.internal:9092".to_string(), "127.0.0.1:19092".to_string());
+        broker_rewrites.insert(
+            "b1.internal:9092".to_string(),
+            "127.0.0.1:19092".to_string(),
+        );
         broker_rewrites.insert("b2.internal".to_string(), "127.0.0.1".to_string());
         let cfg = WireConfig {
             bootstrap_servers: Vec::new(),

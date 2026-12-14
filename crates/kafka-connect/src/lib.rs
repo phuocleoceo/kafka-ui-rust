@@ -207,7 +207,12 @@ impl KafkaConnectClient {
         let connector_class = entry
             .info
             .and_then(|info| info.config.get("connector.class").cloned());
-        Some(build_summary(&self.config.name, name, status, connector_class))
+        Some(build_summary(
+            &self.config.name,
+            name,
+            status,
+            connector_class,
+        ))
     }
 
     async fn list_connectors_fallback(&self, names: &[String]) -> Vec<ConnectorSummary> {
@@ -232,7 +237,12 @@ impl KafkaConnectClient {
         let status = parse_status(responses.next())?;
         let raw_cfg = parse_config(responses.next());
         let connector_class = raw_cfg.get("connector.class").cloned();
-        Ok(build_summary(&self.config.name, name.to_string(), status, connector_class))
+        Ok(build_summary(
+            &self.config.name,
+            name.to_string(),
+            status,
+            connector_class,
+        ))
     }
 
     pub async fn get_connector_details(&self, name: &str) -> Result<ConnectorDetails> {
