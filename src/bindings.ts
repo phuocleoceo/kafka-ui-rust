@@ -584,8 +584,12 @@ export const api = {
     call<TransactionSummary[]>("list_transactions_cmd", { clusterId }),
 
   // Topics & Analysis
-  listTopics: (clusterId: string, search?: string, includeInternal?: boolean) =>
-    call<TopicSummary[]>("list_topics_cmd", { clusterId, search, includeInternal }),
+  listTopics: (
+    clusterId: string,
+    search?: string,
+    includeInternal?: boolean,
+    forceRefresh?: boolean
+  ) => call<TopicSummary[]>("list_topics_cmd", { clusterId, search, includeInternal, forceRefresh }),
   getTopicDetails: (clusterId: string, topicName: string) =>
     call<TopicDetails>("get_topic_details_cmd", { clusterId, topicName }),
   createTopic: (

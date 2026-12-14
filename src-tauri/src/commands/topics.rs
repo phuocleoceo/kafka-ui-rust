@@ -17,12 +17,14 @@ pub async fn list_topics_cmd(
     cluster_id: String,
     search: Option<String>,
     include_internal: Option<bool>,
+    force_refresh: Option<bool>,
 ) -> CmdResult<Vec<TopicSummary>> {
     let handle = state.cluster_handle(&cluster_id).map_err(map_err)?;
     list_topics(
         &handle,
         search.as_deref(),
         include_internal.unwrap_or(false),
+        force_refresh.unwrap_or(false),
     )
     .await
     .map_err(map_err)

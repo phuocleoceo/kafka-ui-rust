@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use app_storage::sanitizer::sanitize_value;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -9,6 +10,7 @@ use rdkafka::admin::{
     ResourceSpecifier, TopicReplication,
 };
 use rdkafka::consumer::Consumer;
+use rdkafka::{Offset, TopicPartitionList};
 use serde::{Deserialize, Serialize};
 
 use crate::cluster::{ClusterHandle, ClusterOverview, WritableCluster};
@@ -271,77 +273,201 @@ pub async fn alter_broker_configs(
     Ok(())
 }
 
+/// How long a full topic-list snapshot is reused before re-scanning the cluster.
+/// The UI refresh button bypasses it via `force_refresh`.
+const TOPICS_CACHE_TTL: Duration = Duration::from_secs(15);
+
+/// Above this many partitions we do not fall back to per-partition `fetch_watermarks`
+/// (2 sequential round-trips each) when the batched ListOffsets call fails as a whole.
+const WATERMARK_FALLBACK_MAX_PARTITIONS: usize = 256;
+
+/// One batched ListOffsets lookup (`EARLIEST` = `Offset::Beginning`, `LATEST` = `Offset::End`).
+///
+/// librdkafka groups the partitions by leader and sends ONE request per broker, instead of
+/// one blocking round-trip per partition. Partitions that error (e.g. leader unavailable)
+/// are simply absent from the result.
+fn list_offsets_batch(
+    handle: &ClusterHandle,
+    partitions: &[(&str, i32)],
+    spec: Offset,
+) -> Option<HashMap<(String, i32), i64>> {
+    let mut tpl = TopicPartitionList::with_capacity(partitions.len());
+    for &(topic, partition) in partitions {
+        let _ = tpl.add_partition_offset(topic, partition, spec);
+    }
+    match handle
+        .metadata_consumer()
+        .offsets_for_times(tpl, handle.timeout())
+    {
+        Ok(resolved) => Some(
+            resolved
+                .elements()
+                .into_iter()
+                .filter(|e| e.error().is_ok())
+                .filter_map(|e| match e.offset() {
+                    Offset::Offset(o) if o >= 0 => {
+                        Some(((e.topic().to_string(), e.partition()), o))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        ),
+        Err(e) => {
+            let count = partitions.len();
+            tracing::warn!(error = %e, partitions = count, "Batched ListOffsets failed");
+            None
+        }
+    }
+}
+
+/// Batched `(earliest, latest)` watermarks for many partitions: 2 ListOffsets requests per
+/// leader broker in total, regardless of partition count.
+pub(crate) fn fetch_watermarks_batch(
+    handle: &ClusterHandle,
+    partitions: &[(&str, i32)],
+) -> HashMap<(String, i32), (i64, i64)> {
+    if partitions.is_empty() {
+        return HashMap::new();
+    }
+    let earliest = list_offsets_batch(handle, partitions, Offset::Beginning);
+    let latest = list_offsets_batch(handle, partitions, Offset::End);
+
+    if let (Some(earliest), Some(latest)) = (earliest, latest) {
+        return earliest
+            .into_iter()
+            .filter_map(|(k, low)| latest.get(&k).map(|&high| (k, (low, high))))
+            .collect();
+    }
+    fetch_watermarks_fallback(handle, partitions)
+}
+
+/// Degraded path (a whole batched call failed): per-partition lookup, only for small sets so
+/// a broken broker cannot turn one screen into thousands of sequential round-trips.
+fn fetch_watermarks_fallback(
+    handle: &ClusterHandle,
+    partitions: &[(&str, i32)],
+) -> HashMap<(String, i32), (i64, i64)> {
+    let mut out = HashMap::new();
+    if partitions.len() > WATERMARK_FALLBACK_MAX_PARTITIONS {
+        return out;
+    }
+    let consumer = handle.metadata_consumer();
+    for &(topic, partition) in partitions {
+        if let Ok(wm) = consumer.fetch_watermarks(topic, partition, Duration::from_secs(3)) {
+            out.insert((topic.to_string(), partition), wm);
+        }
+    }
+    out
+}
+
+/// Batched LATEST offsets only (used for consumer-group lag).
+pub(crate) fn fetch_end_offsets_batch(
+    handle: &ClusterHandle,
+    partitions: &[(&str, i32)],
+) -> HashMap<(String, i32), i64> {
+    if partitions.is_empty() {
+        return HashMap::new();
+    }
+    if let Some(latest) = list_offsets_batch(handle, partitions, Offset::End) {
+        return latest;
+    }
+    fetch_watermarks_fallback(handle, partitions)
+        .into_iter()
+        .map(|(k, (_, high))| (k, high))
+        .collect()
+}
+
+/// Scan the whole cluster once: 1 Metadata request + batched ListOffsets.
+fn scan_all_topic_summaries(handle: &ClusterHandle) -> Result<Vec<TopicSummary>> {
+    let md = handle
+        .metadata_consumer()
+        .fetch_metadata(None, handle.timeout())
+        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+
+    let all_partitions: Vec<(&str, i32)> = md
+        .topics()
+        .iter()
+        .flat_map(|t| t.partitions().iter().map(move |p| (t.name(), p.id())))
+        .collect();
+    let watermarks = fetch_watermarks_batch(handle, &all_partitions);
+
+    let mut topics: Vec<TopicSummary> = md
+        .topics()
+        .iter()
+        .map(|t| {
+            let parts = t.partitions();
+            let estimated_total = parts
+                .iter()
+                .filter_map(|p| watermarks.get(&(t.name().to_string(), p.id())))
+                .fold(0i64, |acc, (low, high)| acc.saturating_add((high - low).max(0)));
+            TopicSummary {
+                name: t.name().to_string(),
+                is_internal: is_internal_topic(t.name()),
+                partition_count: parts.len(),
+                replication_factor: parts.first().map(|p| p.replicas().len()).unwrap_or(0),
+                under_replicated_partitions: parts
+                    .iter()
+                    .filter(|p| p.isr().len() < p.replicas().len())
+                    .count(),
+                offline_partitions: parts.iter().filter(|p| p.leader() < 0).count(),
+                estimated_messages: estimated_total.to_string(),
+                size_bytes: None,
+                cleanup_policy: None,
+            }
+        })
+        .collect();
+    topics.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(topics)
+}
+
 /// Phase 1.3: List topics with optional fuzzy search (nucleo-matcher) and internal topic toggle.
+///
+/// The expensive cluster scan is cached on the `ClusterHandle` for `TOPICS_CACHE_TTL`;
+/// search and the internal toggle only filter that snapshot (sub-millisecond).
 pub async fn list_topics(
     handle: &ClusterHandle,
     search: Option<&str>,
     include_internal: bool,
+    force_refresh: bool,
 ) -> Result<Vec<TopicSummary>> {
-    let timeout = handle.timeout();
-    let consumer = handle.metadata_consumer();
-    let md = consumer
-        .fetch_metadata(None, timeout)
-        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
-
-    let mut topics: Vec<TopicSummary> = Vec::new();
-    for t in md.topics() {
-        let internal = is_internal_topic(t.name());
-        if internal && !include_internal {
-            continue;
+    let cached = if force_refresh {
+        None
+    } else {
+        handle
+            .topics_cache
+            .read()
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < TOPICS_CACHE_TTL)
+            .map(|(_, list)| Arc::clone(list))
+    };
+    let all = match cached {
+        Some(list) => list,
+        None => {
+            let list = Arc::new(scan_all_topic_summaries(handle)?);
+            *handle.topics_cache.write() = Some((Instant::now(), Arc::clone(&list)));
+            list
         }
-        let partition_count = t.partitions().len();
-        let replication_factor = t
-            .partitions()
-            .first()
-            .map(|p| p.replicas().len())
-            .unwrap_or(0);
-        let under_replicated = t
-            .partitions()
-            .iter()
-            .filter(|p| p.isr().len() < p.replicas().len())
-            .count();
-        let offline = t.partitions().iter().filter(|p| p.leader() < 0).count();
+    };
 
-        let mut estimated_total: i64 = 0;
-        for p in t.partitions() {
-            if let Ok((low, high)) =
-                consumer.fetch_watermarks(t.name(), p.id(), Duration::from_secs(2))
-            {
-                estimated_total = estimated_total.saturating_add((high - low).max(0));
-            }
-        }
-
-        topics.push(TopicSummary {
-            name: t.name().to_string(),
-            is_internal: internal,
-            partition_count,
-            replication_factor,
-            under_replicated_partitions: under_replicated,
-            offline_partitions: offline,
-            estimated_messages: estimated_total.to_string(),
-            size_bytes: None,
-            cleanup_policy: None,
-        });
-    }
+    let visible = all.iter().filter(|t| include_internal || !t.is_internal);
 
     // Apply fast fuzzy search using nucleo-matcher (handles 10,000+ topics in < 5ms)
     if let Some(q) = search.map(str::trim).filter(|s| !s.is_empty()) {
         let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
         let pattern = Pattern::parse(q, CaseMatching::Ignore, Normalization::Smart);
-        let mut scored: Vec<(u32, TopicSummary)> = topics
-            .into_iter()
+        let mut buf = Vec::new();
+        let mut scored: Vec<(u32, &TopicSummary)> = visible
             .filter_map(|t| {
-                let mut buf = Vec::new();
                 let hay = Utf32Str::new(&t.name, &mut buf);
                 pattern.score(hay, &mut matcher).map(|score| (score, t))
             })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-        return Ok(scored.into_iter().map(|(_, t)| t).collect());
+        return Ok(scored.into_iter().map(|(_, t)| t.clone()).collect());
     }
 
-    topics.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(topics)
+    // Snapshot is already sorted by name.
+    Ok(visible.cloned().collect())
 }
 
 pub async fn get_topic_details(handle: &ClusterHandle, topic_name: &str) -> Result<TopicDetails> {
@@ -356,6 +482,13 @@ pub async fn get_topic_details(handle: &ClusterHandle, topic_name: &str) -> Resu
         .iter()
         .find(|t| t.name() == topic_name)
         .ok_or_else(|| KafkaUiError::Kafka(format!("Topic '{topic_name}' not found")))?;
+
+    let topic_partitions: Vec<(&str, i32)> = topic_md
+        .partitions()
+        .iter()
+        .map(|p| (topic_name, p.id()))
+        .collect();
+    let watermarks = fetch_watermarks_batch(handle, &topic_partitions);
 
     let mut partitions = Vec::new();
     let mut estimated_total: i64 = 0;
@@ -377,8 +510,9 @@ pub async fn get_topic_details(handle: &ClusterHandle, topic_name: &str) -> Resu
         if p.leader() < 0 {
             offline += 1;
         }
-        let (low, high) = consumer
-            .fetch_watermarks(topic_name, p.id(), Duration::from_secs(3))
+        let (low, high) = watermarks
+            .get(&(topic_name.to_string(), p.id()))
+            .copied()
             .unwrap_or((0, 0));
         let est = (high - low).max(0);
         estimated_total = estimated_total.saturating_add(est);

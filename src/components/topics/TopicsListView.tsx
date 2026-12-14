@@ -1,11 +1,14 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Plus, RefreshCw, Search, Star, X } from "lucide-react";
 import { api, extractErrorMessage, type ClusterProfileView, type WorkspaceData } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
 import { useEscapeKey } from "@/hooks/useModalDismiss";
 import { TableSkeletonRows } from "@/components/ui/Skeleton";
 import { t } from "@/i18n";
+
+/** Rows rendered per page: keeps the DOM small on clusters with thousands of topics. */
+const PAGE_SIZE = 100;
 
 interface Props {
   clusterView: ClusterProfileView;
@@ -43,10 +46,28 @@ export const TopicsListView: React.FC<Props> = ({
     return () => clearTimeout(timer);
   }, [search]);
 
+  // The backend caches the full topic scan for a few seconds; search/toggle only filter it.
+  // The Refresh button sets this flag so the next fetch bypasses that cache.
+  const forceRefreshRef = useRef(false);
   const topicsQ = useQuery({
     queryKey: ["topics", cluster.id, debouncedSearch, includeInternal],
-    queryFn: () => api.listTopics(cluster.id, debouncedSearch || undefined, includeInternal),
+    queryFn: () => {
+      const forceRefresh = forceRefreshRef.current;
+      forceRefreshRef.current = false;
+      return api.listTopics(cluster.id, debouncedSearch || undefined, includeInternal, forceRefresh);
+    },
+    // Keep showing the previous rows while a new search/toggle result loads (no skeleton flash).
+    placeholderData: keepPreviousData,
   });
+  const hardRefresh = () => {
+    forceRefreshRef.current = true;
+    void topicsQ.refetch();
+  };
+
+  const [page, setPage] = useState(0);
+  useEffect(() => {
+    setPage(0);
+  }, [debouncedSearch, includeInternal, sortBy, cluster.id]);
 
   const pinned = useMemo(
     () => new Set(workspace?.pinnedTopics[cluster.id] ?? []),
@@ -67,6 +88,13 @@ export const TopicsListView: React.FC<Props> = ({
     });
     return list;
   }, [topicsQ.data, pinned, sortBy]);
+
+  const pageCount = Math.max(1, Math.ceil(sortedTopics.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount - 1);
+  const pageTopics = useMemo(
+    () => sortedTopics.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE),
+    [sortedTopics, safePage]
+  );
 
   const togglePin = (topicName: string) => {
     const current = new Set(workspace?.pinnedTopics[cluster.id] ?? []);
@@ -151,7 +179,7 @@ export const TopicsListView: React.FC<Props> = ({
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => topicsQ.refetch()}
+            onClick={hardRefresh}
             className="flex items-center gap-1 rounded border border-border px-2.5 py-1.5 text-xs hover:bg-muted"
           >
             <RefreshCw className={`h-3 w-3 ${topicsQ.isFetching ? "animate-spin" : ""}`} />
@@ -210,7 +238,7 @@ export const TopicsListView: React.FC<Props> = ({
                 </td>
               </tr>
             ) : (
-              sortedTopics.map((topic) => (
+              pageTopics.map((topic) => (
               <tr
                 key={topic.name}
                 onClick={() =>
@@ -268,6 +296,36 @@ export const TopicsListView: React.FC<Props> = ({
             )}
           </tbody>
         </table>
+        {sortedTopics.length > PAGE_SIZE && (
+          <div className="flex items-center justify-end gap-2 py-3 text-xs text-muted-foreground">
+            <span className="font-mono">
+              {(safePage * PAGE_SIZE + 1).toLocaleString()}–
+              {Math.min((safePage + 1) * PAGE_SIZE, sortedTopics.length).toLocaleString()} /{" "}
+              {sortedTopics.length.toLocaleString()}
+            </span>
+            <button
+              type="button"
+              disabled={safePage === 0}
+              onClick={() => setPage(safePage - 1)}
+              aria-label="Previous page"
+              className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+            >
+              ‹
+            </button>
+            <span className="font-mono">
+              {safePage + 1} / {pageCount}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= pageCount - 1}
+              onClick={() => setPage(safePage + 1)}
+              aria-label="Next page"
+              className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+            >
+              ›
+            </button>
+          </div>
+        )}
       </div>
 
       {createOpen && (

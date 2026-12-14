@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
 
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::{Offset, TopicPartitionList};
@@ -199,27 +198,21 @@ pub async fn describe_consumer_group(
         })
         .collect();
 
-    // Fetch committed offsets using a dedicated read-only group inspector consumer (never subscribes or commits)
+    // Fetch committed offsets using a dedicated read-only group inspector consumer
+    // (never subscribes or commits). 1 Metadata request to know which partitions exist;
+    // committed offsets then come back in ONE OffsetFetch.
     let md = handle
         .metadata_consumer()
         .fetch_metadata(None, timeout)
         .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
 
     let mut query_tpl = TopicPartitionList::new();
-    let mut watermarks: HashMap<(String, i32), (i64, i64)> = HashMap::new();
     for t in md.topics() {
         if crate::admin::is_internal_topic(t.name()) {
             continue;
         }
         for p in t.partitions() {
             query_tpl.add_partition(t.name(), p.id());
-            if let Ok(wm) = handle.metadata_consumer().fetch_watermarks(
-                t.name(),
-                p.id(),
-                Duration::from_secs(2),
-            ) {
-                watermarks.insert((t.name().to_string(), p.id()), wm);
-            }
         }
     }
 
@@ -236,30 +229,44 @@ pub async fn describe_consumer_group(
             .create_with_context::<_, BaseConsumer<BrokerRewriteContext>>(handle.rewrite_context())
         {
             if let Ok(committed_tpl) = inspector.committed_offsets(query_tpl, timeout) {
-                for elem in committed_tpl.elements() {
-                    if let Offset::Offset(committed) = elem.offset() {
-                        let topic = elem.topic().to_string();
-                        let part = elem.partition();
-                        topics_seen.insert(topic.clone());
-                        let end = watermarks
-                            .get(&(topic.clone(), part))
-                            .map(|w| w.1)
-                            .unwrap_or(committed);
-                        let lag = compute_lag(Some(committed), end);
-                        if let Some(l) = lag {
-                            total_lag = total_lag.saturating_add(l);
-                        }
-                        offsets.push(ConsumerGroupPartitionOffset {
-                            topic,
-                            partition: part,
-                            current_offset: Some(committed.to_string()),
-                            end_offset: end.to_string(),
-                            lag: lag.map(|l| l.to_string()),
-                            consumer_id: None,
-                            client_id: None,
-                            host: None,
-                        });
+                let committed: Vec<(String, i32, i64)> = committed_tpl
+                    .elements()
+                    .into_iter()
+                    .filter_map(|e| match e.offset() {
+                        Offset::Offset(o) => Some((e.topic().to_string(), e.partition(), o)),
+                        _ => None,
+                    })
+                    .collect();
+
+                // End offsets ONLY for partitions this group has committed to, in one batched
+                // ListOffsets per leader broker (was: 2 round-trips per partition of the
+                // whole cluster, done sequentially).
+                let committed_parts: Vec<(&str, i32)> = committed
+                    .iter()
+                    .map(|(t, p, _)| (t.as_str(), *p))
+                    .collect();
+                let end_offsets = crate::admin::fetch_end_offsets_batch(handle, &committed_parts);
+
+                for (topic, part, committed) in committed {
+                    topics_seen.insert(topic.clone());
+                    let end = end_offsets
+                        .get(&(topic.clone(), part))
+                        .copied()
+                        .unwrap_or(committed);
+                    let lag = compute_lag(Some(committed), end);
+                    if let Some(l) = lag {
+                        total_lag = total_lag.saturating_add(l);
                     }
+                    offsets.push(ConsumerGroupPartitionOffset {
+                        topic,
+                        partition: part,
+                        current_offset: Some(committed.to_string()),
+                        end_offset: end.to_string(),
+                        lag: lag.map(|l| l.to_string()),
+                        consumer_id: None,
+                        client_id: None,
+                        host: None,
+                    });
                 }
             }
         }

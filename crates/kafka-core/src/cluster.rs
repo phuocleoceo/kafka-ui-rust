@@ -150,6 +150,10 @@ pub struct ClusterHandle {
     pub throttler: Arc<PollingThrottler>,
     pub features: RwLock<ClusterFeatures>,
     pub overview_cache: RwLock<Option<ClusterOverview>>,
+    /// Short-lived snapshot of ALL topic summaries (internal included, sorted by name).
+    /// Search / internal-toggle are applied on this snapshot so typing in the search box
+    /// never re-scans the whole cluster.
+    pub topics_cache: RwLock<Option<(Instant, Arc<Vec<crate::admin::TopicSummary>>)>>,
     last_used: RwLock<Instant>,
 }
 
@@ -191,6 +195,7 @@ impl ClusterHandle {
             rewrite_ctx,
             features: RwLock::new(ClusterFeatures::default()),
             overview_cache: RwLock::new(None),
+            topics_cache: RwLock::new(None),
             last_used: RwLock::new(Instant::now()),
         })
     }
@@ -241,6 +246,7 @@ impl ClusterHandle {
 
     pub fn invalidate_overview_cache(&self) {
         *self.overview_cache.write() = None;
+        *self.topics_cache.write() = None;
     }
 
     /// Build a focused `kafka-wire` client reusing profile TLS/SASL credentials.
