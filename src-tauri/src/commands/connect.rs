@@ -100,15 +100,14 @@ pub async fn connect_create_connector(
     name: String,
     config: BTreeMap<String, String>,
 ) -> CmdResult<serde_json::Value> {
-    let handle = state.cluster_handle(&cluster_id).map_err(map_err)?;
-    let _writable = handle.writable().map_err(map_err)?;
+    let profile = state.writable_profile(&cluster_id).map_err(map_err)?;
     let client = state
         .connect_client(&cluster_id, &connect_name)
         .map_err(map_err)?;
     let res = client.create_connector(&name, config).await;
     state.log_write_activity(
         &cluster_id,
-        &handle.profile.name,
+        &profile.name,
         "CREATE_CONNECTOR",
         &format!("{connect_name}/{name}"),
         None,
@@ -125,15 +124,14 @@ pub async fn connect_update_config(
     name: String,
     config: BTreeMap<String, String>,
 ) -> CmdResult<serde_json::Value> {
-    let handle = state.cluster_handle(&cluster_id).map_err(map_err)?;
-    let _writable = handle.writable().map_err(map_err)?;
+    let profile = state.writable_profile(&cluster_id).map_err(map_err)?;
     let client = state
         .connect_client(&cluster_id, &connect_name)
         .map_err(map_err)?;
     let res = client.update_connector_config(&name, config).await;
     state.log_write_activity(
         &cluster_id,
-        &handle.profile.name,
+        &profile.name,
         "UPDATE_CONNECTOR_CONFIG",
         &format!("{connect_name}/{name}"),
         None,
@@ -154,8 +152,7 @@ pub async fn connect_action(
     include_tasks: Option<bool>,
     only_failed: Option<bool>,
 ) -> CmdResult<()> {
-    let handle = state.cluster_handle(&cluster_id).map_err(map_err)?;
-    let _writable = handle.writable().map_err(map_err)?;
+    let profile = state.writable_profile(&cluster_id).map_err(map_err)?;
     let client = state
         .connect_client(&cluster_id, &connect_name)
         .map_err(map_err)?;
@@ -186,7 +183,7 @@ pub async fn connect_action(
 
     state.log_write_activity(
         &cluster_id,
-        &handle.profile.name,
+        &profile.name,
         &format!("CONNECTOR_{}", action.to_uppercase()),
         &format!("{connect_name}/{name}"),
         None,

@@ -228,7 +228,8 @@ interface AppStoreState {
   setActiveCluster: (clusterId: string | null) => void;
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
-  setSidebarWidth: (width: number) => void;
+  /** `persist: false` updates state only (used while dragging); persist on drag end. */
+  setSidebarWidth: (width: number, opts?: { persist?: boolean }) => void;
   setTheme: (theme: "dark" | "light", opts?: { persist?: boolean }) => void;
   setLocale: (locale: Locale, opts?: { persist?: boolean }) => void;
   setUiZoom: (zoom: number, opts?: { persist?: boolean }) => void;
@@ -543,11 +544,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return { sidebarCollapsed: collapsed };
     }),
 
-  setSidebarWidth: (width) =>
+  setSidebarWidth: (width, opts) =>
     set((state) => {
       const clamped = clampSidebarWidth(width);
-      writeStoredSidebar(state.sidebarCollapsed, clamped);
-      return { sidebarWidth: clamped };
+      if (opts?.persist !== false) writeStoredSidebar(state.sidebarCollapsed, clamped);
+      return clamped === state.sidebarWidth ? {} : { sidebarWidth: clamped };
     }),
 
   setTheme: (theme, opts) => {

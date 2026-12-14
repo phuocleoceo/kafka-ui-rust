@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -109,11 +110,24 @@ impl SubjectNameStrategy {
     }
 }
 
-pub struct SchemaRegistryClient {
+/// Failed schema-id lookups are not retried for this long (avoids one HTTP call per message).
+const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
+/// Upper bound on transitively referenced schemas fetched for one schema.
+const MAX_REFERENCES: usize = 256;
+
+type RefKey = (String, i32);
+
+/// State shared between the client and every `SchemaResolver` it hands out.
+struct Inner {
     config: SchemaRegistryClientConfig,
     http: Client,
-    schema_cache: Arc<Mutex<LruCache<u32, ResolvedSchema>>>,
+    schema_cache: Mutex<LruCache<u32, ResolvedSchema>>,
+    failed_ids: Mutex<HashMap<u32, Instant>>,
     subjects_cache: Mutex<Option<(Instant, Vec<String>)>>,
+}
+
+pub struct SchemaRegistryClient {
+    inner: Arc<Inner>,
 }
 
 impl SchemaRegistryClient {
@@ -126,20 +140,228 @@ impl SchemaRegistryClient {
             .build()?;
 
         Ok(Self {
-            config,
-            http,
-            schema_cache: Arc::new(Mutex::new(LruCache::new(NonZeroUsize::new(512).unwrap()))),
-            subjects_cache: Mutex::new(None),
+            inner: Arc::new(Inner {
+                config,
+                http,
+                schema_cache: Mutex::new(LruCache::new(NonZeroUsize::new(512).unwrap())),
+                failed_ids: Mutex::new(HashMap::new()),
+                subjects_cache: Mutex::new(None),
+            }),
         })
     }
 
-    /// Returns a synchronous `SchemaResolver` backed by the LRU cache (populated asynchronously).
+    /// Returns a synchronous `SchemaResolver` backed by the shared LRU cache. On a cache miss it
+    /// fetches `GET /schemas/ids/{id}` (plus references) on the Tokio runtime that was current
+    /// when this method was called; failures are negatively cached for 30 seconds.
     pub fn cached_resolver(&self) -> Arc<dyn SchemaResolver> {
         Arc::new(CachedSchemaResolver {
-            cache: self.schema_cache.clone(),
+            inner: self.inner.clone(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
         })
     }
 
+    pub async fn list_subjects(&self, force_refresh: bool) -> Result<Vec<String>> {
+        let ttl = Duration::from_secs(self.inner.config.subjects_cache_ttl_sec.max(5));
+        if !force_refresh {
+            if let Some((at, list)) = self.inner.subjects_cache.lock().as_ref() {
+                if at.elapsed() < ttl {
+                    return Ok(list.clone());
+                }
+            }
+        }
+        let mut subjects: Vec<String> = self
+            .inner
+            .request_with_failover(Method::GET, "/subjects", None)
+            .await?;
+        subjects.sort();
+        *self.inner.subjects_cache.lock() = Some((Instant::now(), subjects.clone()));
+        Ok(subjects)
+    }
+
+    pub async fn list_versions(&self, subject: &str) -> Result<Vec<i32>> {
+        let encoded = encode_segment(subject);
+        self.inner
+            .request_with_failover(Method::GET, &format!("/subjects/{encoded}/versions"), None)
+            .await
+    }
+
+    pub async fn get_version(&self, subject: &str, version: &str) -> Result<SchemaVersionDto> {
+        let dto = self.inner.fetch_version(subject, version).await?;
+        self.inner
+            .cache_if_self_contained(dto.id, &dto.schema_type, &dto.schema, &dto.references);
+        Ok(dto)
+    }
+
+    pub async fn get_schema_by_id(&self, id: u32) -> Result<SchemaByIdDto> {
+        let dto = self.inner.fetch_by_id(id).await?;
+        self.inner
+            .cache_if_self_contained(id, &dto.schema_type, &dto.schema, &dto.references);
+        Ok(dto)
+    }
+
+    /// Fetches a schema by id including all (transitive) references, using the shared cache.
+    pub async fn resolve_schema(&self, id: u32) -> Result<ResolvedSchema> {
+        self.inner.resolve_by_id(id).await
+    }
+
+    pub async fn register_schema(&self, req: &RegisterSchemaRequest) -> Result<u32> {
+        let encoded = encode_segment(&req.subject);
+        let payload = serde_json::json!({
+            "schema": req.schema,
+            "schemaType": req.schema_type,
+            "references": req.references,
+        });
+        #[derive(Deserialize)]
+        struct IdResp {
+            id: u32,
+        }
+        let resp: IdResp = self
+            .inner
+            .request_with_failover(
+                Method::POST,
+                &format!("/subjects/{encoded}/versions"),
+                Some(payload),
+            )
+            .await?;
+        *self.inner.subjects_cache.lock() = None;
+        self.inner.failed_ids.lock().remove(&resp.id);
+        Ok(resp.id)
+    }
+
+    pub async fn check_compatibility(
+        &self,
+        subject: &str,
+        version: &str,
+        schema_type: &str,
+        schema: &str,
+    ) -> Result<bool> {
+        let encoded = encode_segment(subject);
+        let payload = serde_json::json!({
+            "schema": schema,
+            "schemaType": schema_type,
+        });
+        #[derive(Deserialize)]
+        struct CompatResp {
+            is_compatible: bool,
+        }
+        let resp: CompatResp = self
+            .inner
+            .request_with_failover(
+                Method::POST,
+                &format!("/compatibility/subjects/{encoded}/versions/{version}"),
+                Some(payload),
+            )
+            .await?;
+        Ok(resp.is_compatible)
+    }
+
+    pub async fn get_compatibility(&self, subject: Option<&str>) -> Result<String> {
+        let path = match subject {
+            Some(s) => format!("/config/{}", encode_segment(s)),
+            None => "/config".to_string(),
+        };
+        #[derive(Deserialize)]
+        struct CfgResp {
+            #[serde(alias = "compatibilityLevel")]
+            compatibility: String,
+        }
+        let resp: CfgResp = self
+            .inner
+            .request_with_failover(Method::GET, &path, None)
+            .await?;
+        Ok(resp.compatibility)
+    }
+
+    pub async fn set_compatibility(&self, subject: Option<&str>, level: &str) -> Result<String> {
+        let path = match subject {
+            Some(s) => format!("/config/{}", encode_segment(s)),
+            None => "/config".to_string(),
+        };
+        #[derive(Deserialize)]
+        struct CfgResp {
+            compatibility: String,
+        }
+        let resp: CfgResp = self
+            .inner
+            .request_with_failover(
+                Method::PUT,
+                &path,
+                Some(serde_json::json!({ "compatibility": level })),
+            )
+            .await?;
+        Ok(resp.compatibility)
+    }
+
+    pub async fn delete_subject(&self, subject: &str, permanent: bool) -> Result<Vec<i32>> {
+        let enc = encode_segment(subject);
+        let path = if permanent {
+            format!("/subjects/{enc}?permanent=true")
+        } else {
+            format!("/subjects/{enc}")
+        };
+        let versions: Vec<i32> = self
+            .inner
+            .request_with_failover(Method::DELETE, &path, None)
+            .await?;
+        *self.inner.subjects_cache.lock() = None;
+        Ok(versions)
+    }
+
+    pub async fn delete_version(
+        &self,
+        subject: &str,
+        version: i32,
+        permanent: bool,
+    ) -> Result<i32> {
+        let enc = encode_segment(subject);
+        let path = if permanent {
+            format!("/subjects/{enc}/versions/{version}?permanent=true")
+        } else {
+            format!("/subjects/{enc}/versions/{version}")
+        };
+        self.inner
+            .request_with_failover(Method::DELETE, &path, None)
+            .await
+    }
+
+    pub async fn get_mode(&self, subject: Option<&str>) -> Result<String> {
+        let path = match subject {
+            Some(s) => format!("/mode/{}", encode_segment(s)),
+            None => "/mode".to_string(),
+        };
+        #[derive(Deserialize)]
+        struct ModeResp {
+            mode: String,
+        }
+        let resp: ModeResp = self
+            .inner
+            .request_with_failover(Method::GET, &path, None)
+            .await?;
+        Ok(resp.mode)
+    }
+
+    pub async fn set_mode(&self, subject: Option<&str>, mode: &str) -> Result<String> {
+        let path = match subject {
+            Some(s) => format!("/mode/{}", encode_segment(s)),
+            None => "/mode".to_string(),
+        };
+        #[derive(Deserialize)]
+        struct ModeResp {
+            mode: String,
+        }
+        let resp: ModeResp = self
+            .inner
+            .request_with_failover(
+                Method::PUT,
+                &path,
+                Some(serde_json::json!({ "mode": mode })),
+            )
+            .await?;
+        Ok(resp.mode)
+    }
+}
+
+impl Inner {
     async fn request_with_failover<T: for<'de> Deserialize<'de>>(
         &self,
         method: Method,
@@ -190,230 +412,179 @@ impl SchemaRegistryClient {
         Err(last_err)
     }
 
-    pub async fn list_subjects(&self, force_refresh: bool) -> Result<Vec<String>> {
-        if !force_refresh {
-            if let Some((at, list)) = self.subjects_cache.lock().as_ref() {
-                if at.elapsed() < Duration::from_secs(self.config.subjects_cache_ttl_sec.max(5)) {
-                    return Ok(list.clone());
-                }
-            }
-        }
-        let mut subjects: Vec<String> = self
-            .request_with_failover(Method::GET, "/subjects", None)
-            .await?;
-        subjects.sort();
-        *self.subjects_cache.lock() = Some((Instant::now(), subjects.clone()));
-        Ok(subjects)
-    }
-
-    pub async fn list_versions(&self, subject: &str) -> Result<Vec<i32>> {
-        let encoded = url::form_urlencoded::byte_serialize(subject.as_bytes()).collect::<String>();
-        self.request_with_failover(Method::GET, &format!("/subjects/{encoded}/versions"), None)
+    async fn fetch_by_id(&self, id: u32) -> Result<SchemaByIdDto> {
+        self.request_with_failover(Method::GET, &format!("/schemas/ids/{id}"), None)
             .await
     }
 
-    pub async fn get_version(&self, subject: &str, version: &str) -> Result<SchemaVersionDto> {
-        let encoded = url::form_urlencoded::byte_serialize(subject.as_bytes()).collect::<String>();
-        let dto: SchemaVersionDto = self
-            .request_with_failover(
-                Method::GET,
-                &format!("/subjects/{encoded}/versions/{version}"),
-                None,
-            )
-            .await?;
-        self.cache_schema(dto.id, &dto.schema_type, &dto.schema);
-        Ok(dto)
+    async fn fetch_version(&self, subject: &str, version: &str) -> Result<SchemaVersionDto> {
+        let encoded = encode_segment(subject);
+        self.request_with_failover(
+            Method::GET,
+            &format!("/subjects/{encoded}/versions/{version}"),
+            None,
+        )
+        .await
     }
 
-    pub async fn get_schema_by_id(&self, id: u32) -> Result<SchemaByIdDto> {
-        let dto: SchemaByIdDto = self
-            .request_with_failover(Method::GET, &format!("/schemas/ids/{id}"), None)
-            .await?;
-        self.cache_schema(id, &dto.schema_type, &dto.schema);
-        Ok(dto)
+    fn cached(&self, id: u32) -> Option<ResolvedSchema> {
+        self.schema_cache.lock().get(&id).cloned()
     }
 
-    pub async fn register_schema(&self, req: &RegisterSchemaRequest) -> Result<u32> {
-        let encoded =
-            url::form_urlencoded::byte_serialize(req.subject.as_bytes()).collect::<String>();
-        let payload = serde_json::json!({
-            "schema": req.schema,
-            "schemaType": req.schema_type,
-            "references": req.references,
-        });
-        #[derive(Deserialize)]
-        struct IdResp {
-            id: u32,
+    fn recently_failed(&self, id: u32) -> bool {
+        let mut failed = self.failed_ids.lock();
+        let expired = match failed.get(&id) {
+            Some(at) => at.elapsed() >= NEGATIVE_CACHE_TTL,
+            None => return false,
+        };
+        if expired {
+            failed.remove(&id);
         }
-        let resp: IdResp = self
-            .request_with_failover(
-                Method::POST,
-                &format!("/subjects/{encoded}/versions"),
-                Some(payload),
-            )
-            .await?;
-        *self.subjects_cache.lock() = None;
-        Ok(resp.id)
+        !expired
     }
 
-    pub async fn check_compatibility(
+    fn mark_failed(&self, id: u32) {
+        let mut failed = self.failed_ids.lock();
+        if failed.len() >= 4096 {
+            failed.retain(|_, at| at.elapsed() < NEGATIVE_CACHE_TTL);
+        }
+        failed.insert(id, Instant::now());
+    }
+
+    fn store(&self, resolved: &ResolvedSchema) {
+        self.schema_cache.lock().put(resolved.id, resolved.clone());
+        self.failed_ids.lock().remove(&resolved.id);
+    }
+
+    /// Only schemas without references are cached from plain DTO lookups; schemas with
+    /// references are cached by `resolve_by_id`, which also resolves the referenced sources.
+    fn cache_if_self_contained(
         &self,
-        subject: &str,
-        version: &str,
+        id: u32,
         schema_type: &str,
-        schema: &str,
-    ) -> Result<bool> {
-        let encoded = url::form_urlencoded::byte_serialize(subject.as_bytes()).collect::<String>();
-        let payload = serde_json::json!({
-            "schema": schema,
-            "schemaType": schema_type,
-        });
-        #[derive(Deserialize)]
-        struct CompatResp {
-            is_compatible: bool,
-        }
-        let resp: CompatResp = self
-            .request_with_failover(
-                Method::POST,
-                &format!("/compatibility/subjects/{encoded}/versions/{version}"),
-                Some(payload),
-            )
-            .await?;
-        Ok(resp.is_compatible)
-    }
-
-    pub async fn get_compatibility(&self, subject: Option<&str>) -> Result<String> {
-        let path = match subject {
-            Some(s) => {
-                let enc = url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-                format!("/config/{enc}")
-            }
-            None => "/config".to_string(),
-        };
-        #[derive(Deserialize)]
-        struct CfgResp {
-            #[serde(alias = "compatibilityLevel")]
-            compatibility: String,
-        }
-        let resp: CfgResp = self.request_with_failover(Method::GET, &path, None).await?;
-        Ok(resp.compatibility)
-    }
-
-    pub async fn set_compatibility(&self, subject: Option<&str>, level: &str) -> Result<String> {
-        let path = match subject {
-            Some(s) => {
-                let enc = url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-                format!("/config/{enc}")
-            }
-            None => "/config".to_string(),
-        };
-        #[derive(Deserialize)]
-        struct CfgResp {
-            compatibility: String,
-        }
-        let resp: CfgResp = self
-            .request_with_failover(
-                Method::PUT,
-                &path,
-                Some(serde_json::json!({ "compatibility": level })),
-            )
-            .await?;
-        Ok(resp.compatibility)
-    }
-
-    pub async fn delete_subject(&self, subject: &str, permanent: bool) -> Result<Vec<i32>> {
-        let enc = url::form_urlencoded::byte_serialize(subject.as_bytes()).collect::<String>();
-        let path = if permanent {
-            format!("/subjects/{enc}?permanent=true")
-        } else {
-            format!("/subjects/{enc}")
-        };
-        let versions: Vec<i32> = self
-            .request_with_failover(Method::DELETE, &path, None)
-            .await?;
-        *self.subjects_cache.lock() = None;
-        Ok(versions)
-    }
-
-    pub async fn delete_version(
-        &self,
-        subject: &str,
-        version: i32,
-        permanent: bool,
-    ) -> Result<i32> {
-        let enc = url::form_urlencoded::byte_serialize(subject.as_bytes()).collect::<String>();
-        let path = if permanent {
-            format!("/subjects/{enc}/versions/{version}?permanent=true")
-        } else {
-            format!("/subjects/{enc}/versions/{version}")
-        };
-        self.request_with_failover(Method::DELETE, &path, None)
-            .await
-    }
-
-    pub async fn get_mode(&self, subject: Option<&str>) -> Result<String> {
-        let path = match subject {
-            Some(s) => {
-                let enc = url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-                format!("/mode/{enc}")
-            }
-            None => "/mode".to_string(),
-        };
-        #[derive(Deserialize)]
-        struct ModeResp {
-            mode: String,
-        }
-        let resp: ModeResp = self.request_with_failover(Method::GET, &path, None).await?;
-        Ok(resp.mode)
-    }
-
-    pub async fn set_mode(&self, subject: Option<&str>, mode: &str) -> Result<String> {
-        let path = match subject {
-            Some(s) => {
-                let enc = url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-                format!("/mode/{enc}")
-            }
-            None => "/mode".to_string(),
-        };
-        #[derive(Deserialize)]
-        struct ModeResp {
-            mode: String,
-        }
-        let resp: ModeResp = self
-            .request_with_failover(
-                Method::PUT,
-                &path,
-                Some(serde_json::json!({ "mode": mode })),
-            )
-            .await?;
-        Ok(resp.mode)
-    }
-
-    fn cache_schema(&self, id: u32, schema_type: &str, raw_schema: &str) {
-        let kind = match schema_type.to_ascii_uppercase().as_str() {
-            "PROTOBUF" => SchemaKind::Protobuf,
-            "JSON" => SchemaKind::Json,
-            _ => SchemaKind::Avro,
-        };
-        self.schema_cache.lock().put(
-            id,
-            ResolvedSchema {
+        raw_schema: &str,
+        references: &[SchemaReference],
+    ) {
+        if references.is_empty() {
+            self.store(&ResolvedSchema {
                 id,
-                schema_type: kind,
+                schema_type: schema_kind(schema_type),
                 raw_schema: raw_schema.to_string(),
                 references: Vec::new(),
-            },
-        );
+            });
+        }
+    }
+
+    async fn resolve_by_id(&self, id: u32) -> Result<ResolvedSchema> {
+        if let Some(hit) = self.cached(id) {
+            return Ok(hit);
+        }
+        let dto = self.fetch_by_id(id).await?;
+        let references = self.resolve_references(&dto.references).await?;
+        let resolved = ResolvedSchema {
+            id,
+            schema_type: schema_kind(&dto.schema_type),
+            raw_schema: dto.schema,
+            references,
+        };
+        self.store(&resolved);
+        Ok(resolved)
+    }
+
+    /// Fetches all transitively referenced schemas via `/subjects/{subject}/versions/{version}`
+    /// and returns `(reference name, schema source)` pairs ordered dependencies-first.
+    async fn resolve_references(&self, root: &[SchemaReference]) -> Result<Vec<(String, String)>> {
+        if root.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut fetched: HashMap<RefKey, SchemaVersionDto> = HashMap::new();
+        let mut pending: Vec<SchemaReference> = root.to_vec();
+        while let Some(reference) = pending.pop() {
+            let key = (reference.subject.clone(), reference.version);
+            if fetched.contains_key(&key) {
+                continue;
+            }
+            if fetched.len() >= MAX_REFERENCES {
+                return Err(SchemaRegistryError::Config(format!(
+                    "Schema references exceed the limit of {MAX_REFERENCES}"
+                )));
+            }
+            let dto = self
+                .fetch_version(&reference.subject, &reference.version.to_string())
+                .await?;
+            pending.extend(dto.references.iter().cloned());
+            fetched.insert(key, dto);
+        }
+
+        let mut ordered = Vec::with_capacity(fetched.len());
+        let mut visited = HashSet::new();
+        for reference in root {
+            push_dependencies_first(reference, &fetched, &mut visited, &mut ordered);
+        }
+        Ok(ordered)
     }
 }
 
+fn push_dependencies_first(
+    reference: &SchemaReference,
+    fetched: &HashMap<RefKey, SchemaVersionDto>,
+    visited: &mut HashSet<RefKey>,
+    out: &mut Vec<(String, String)>,
+) {
+    let key = (reference.subject.clone(), reference.version);
+    let Some(dto) = fetched.get(&key) else {
+        return;
+    };
+    if !visited.insert(key) {
+        return;
+    }
+    for child in &dto.references {
+        push_dependencies_first(child, fetched, visited, out);
+    }
+    out.push((reference.name.clone(), dto.schema.clone()));
+}
+
+fn schema_kind(schema_type: &str) -> SchemaKind {
+    match schema_type.to_ascii_uppercase().as_str() {
+        "PROTOBUF" => SchemaKind::Protobuf,
+        "JSON" => SchemaKind::Json,
+        _ => SchemaKind::Avro,
+    }
+}
+
+fn encode_segment(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
 struct CachedSchemaResolver {
-    cache: Arc<Mutex<LruCache<u32, ResolvedSchema>>>,
+    inner: Arc<Inner>,
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl SchemaResolver for CachedSchemaResolver {
     fn resolve_by_id(&self, id: u32) -> Option<ResolvedSchema> {
-        self.cache.lock().get(&id).cloned()
+        if let Some(hit) = self.inner.cached(id) {
+            return Some(hit);
+        }
+        if self.inner.recently_failed(id) {
+            return None;
+        }
+        let runtime = self.runtime.as_ref()?;
+        let inner = &self.inner;
+        // Never `block_on` the calling thread: it may be a Tokio worker or already inside
+        // `Handle::block_on`. A scoped OS thread can always block on the runtime safely.
+        let fetched = std::thread::scope(|scope| {
+            scope
+                .spawn(|| runtime.block_on(inner.resolve_by_id(id)))
+                .join()
+        });
+        match fetched {
+            Ok(Ok(resolved)) => Some(resolved),
+            _ => {
+                self.inner.mark_failed(id);
+                None
+            }
+        }
     }
 }
 

@@ -1,10 +1,17 @@
-import React, { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { CheckCircle2, FileJson, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { api, extractErrorMessage, formatJsonLossless, type ClusterProfileView } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
 import { useEscapeKey } from "@/hooks/useModalDismiss";
 import { ConfirmDangerDialog } from "@/components/layout/ConfirmDangerDialog";
+
+/** Subjects rendered before a "show more" control. */
+const SUBJECTS_RENDER_STEP = 200;
+
+function formatSchemaText(schemaType: string, schema: string): string {
+  return schemaType === "PROTOBUF" ? schema : formatJsonLossless(schema);
+}
 
 interface Props {
   clusterView: ClusterProfileView;
@@ -40,11 +47,22 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
 
   const configured = Boolean(cluster.schemaRegistry?.urls.length);
 
+  // Refresh button bypasses the backend subject cache via this flag.
+  const forceRefreshRef = useRef(false);
   const subjectsQ = useQuery({
     queryKey: ["sr-subjects", cluster.id],
-    queryFn: () => api.srListSubjects(cluster.id, false),
+    queryFn: () => {
+      const forceRefresh = forceRefreshRef.current;
+      forceRefreshRef.current = false;
+      return api.srListSubjects(cluster.id, forceRefresh);
+    },
     enabled: configured,
+    placeholderData: keepPreviousData,
   });
+  const hardRefreshSubjects = () => {
+    forceRefreshRef.current = true;
+    void subjectsQ.refetch();
+  };
 
   const versionsQ = useQuery({
     queryKey: ["sr-versions", cluster.id, selectedSubject],
@@ -70,6 +88,29 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
     enabled: configured,
   });
 
+  const deferredSearch = useDeferredValue(search);
+  const filtered = useMemo(() => {
+    const q = deferredSearch.trim().toLowerCase();
+    const all = subjectsQ.data ?? [];
+    return q ? all.filter((s) => s.toLowerCase().includes(q)) : all;
+  }, [subjectsQ.data, deferredSearch]);
+  const [renderLimit, setRenderLimit] = useState(SUBJECTS_RENDER_STEP);
+  useEffect(() => {
+    setRenderLimit(SUBJECTS_RENDER_STEP);
+  }, [deferredSearch, cluster.id]);
+
+  // Pretty-printing is memoized per fetched schema, not redone on every keystroke.
+  const schemaData = schemaQ.data;
+  const compareData = compareSchemaQ.data;
+  const schemaText = useMemo(
+    () => (schemaData ? formatSchemaText(schemaData.schemaType, schemaData.schema) : ""),
+    [schemaData]
+  );
+  const compareText = useMemo(
+    () => (compareData ? formatSchemaText(compareData.schemaType, compareData.schema) : ""),
+    [compareData]
+  );
+
   if (!configured) {
     return (
       <div className="flex h-full flex-col items-center justify-center p-8 text-xs text-muted-foreground">
@@ -79,10 +120,6 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
       </div>
     );
   }
-
-  const filtered = (subjectsQ.data ?? []).filter((s) =>
-    s.toLowerCase().includes(search.toLowerCase())
-  );
 
   return (
     <div className="flex h-full overflow-hidden text-xs">
@@ -95,10 +132,10 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
             className="flex-1 rounded border border-border bg-background px-2 py-1"
           />
           <button
-            onClick={() => subjectsQ.refetch()}
+            onClick={hardRefreshSubjects}
             className="rounded border border-border p-1.5 hover:bg-muted"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={`h-3.5 w-3.5 ${subjectsQ.isFetching ? "animate-spin" : ""}`} />
           </button>
           <button
             disabled={cluster.readOnly}
@@ -110,7 +147,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-border/50">
-          {filtered.map((s) => (
+          {filtered.slice(0, renderLimit).map((s) => (
             <div
               key={s}
               onClick={() => {
@@ -126,6 +163,17 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
               {s}
             </div>
           ))}
+          {filtered.length > renderLimit && (
+            <div className="p-2">
+              <button
+                type="button"
+                onClick={() => setRenderLimit((n) => n + SUBJECTS_RENDER_STEP)}
+                className="w-full rounded border border-border px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                Show more ({renderLimit.toLocaleString()} / {filtered.length.toLocaleString()})
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -231,9 +279,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
                     Version {schemaQ.data.version} (ID #{schemaQ.data.id})
                   </div>
                   <pre className="max-h-[420px] overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-[11px]">
-                    {schemaQ.data.schemaType === "PROTOBUF"
-                      ? schemaQ.data.schema
-                      : formatJsonLossless(schemaQ.data.schema)}
+                    {schemaText}
                   </pre>
                 </div>
                 {compareSchemaQ.data && (
@@ -242,9 +288,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
                       Compare Version {compareSchemaQ.data.version} (ID #{compareSchemaQ.data.id})
                     </div>
                     <pre className="max-h-[420px] overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-[11px]">
-                      {compareSchemaQ.data.schemaType === "PROTOBUF"
-                        ? compareSchemaQ.data.schema
-                        : formatJsonLossless(compareSchemaQ.data.schema)}
+                      {compareText}
                     </pre>
                   </div>
                 )}
@@ -337,7 +381,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
                       });
                       showToast("success", `Registered schema ID #${id}`);
                       setRegisterOpen(false);
-                      subjectsQ.refetch();
+                      hardRefreshSubjects();
                     } catch (e) {
                       showToast("error", "Register failed", extractErrorMessage(e).message);
                     }
@@ -364,7 +408,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
             await api.srDeleteSubject(cluster.id, deleteTarget, false);
             showToast("success", `Deleted subject '${deleteTarget}'`);
             setSelectedSubject(null);
-            subjectsQ.refetch();
+            hardRefreshSubjects();
           } catch (e) {
             showToast("error", "Delete failed", extractErrorMessage(e).message);
           } finally {

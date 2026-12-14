@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use ksqldb::{KsqlDbClient, KsqlQueryResult, KsqlStreamOrTable};
-use prometheus_client::{MetricSeries, PrometheusClient};
+use ksqldb::{KsqlQueryResult, KsqlStreamOrTable};
+use prometheus_client::MetricSeries;
 use serde_engine::wasm::WasmPluginManifest;
 use tauri::State;
 
@@ -13,14 +13,7 @@ pub async fn ksql_list_entities(
     cluster_id: String,
 ) -> CmdResult<Vec<KsqlStreamOrTable>> {
     let profile = state.find_profile(&cluster_id).map_err(map_err)?;
-    let url = profile.ksqldb_url.ok_or_else(|| {
-        str_err(
-            "NOT_CONFIGURED",
-            "ksqlDB URL is not configured for this cluster",
-        )
-    })?;
-    let client = KsqlDbClient::new(url, profile.admin_timeout_ms)
-        .map_err(|e| str_err("KSQL_ERROR", e.to_string()))?;
+    let client = state.ksql_client(&profile)?;
     client
         .list_streams_and_tables()
         .await
@@ -35,14 +28,7 @@ pub async fn ksql_execute_query(
     properties: Option<BTreeMap<String, String>>,
 ) -> CmdResult<KsqlQueryResult> {
     let profile = state.find_profile(&cluster_id).map_err(map_err)?;
-    let url = profile.ksqldb_url.ok_or_else(|| {
-        str_err(
-            "NOT_CONFIGURED",
-            "ksqlDB URL is not configured for this cluster",
-        )
-    })?;
-    let client = KsqlDbClient::new(url, profile.admin_timeout_ms)
-        .map_err(|e| str_err("KSQL_ERROR", e.to_string()))?;
+    let client = state.ksql_client(&profile)?;
     client
         .execute_query(&sql, properties.unwrap_or_default())
         .await
@@ -56,22 +42,15 @@ pub async fn ksql_execute_statement(
     ksql: String,
     properties: Option<BTreeMap<String, String>>,
 ) -> CmdResult<serde_json::Value> {
-    let handle = state.cluster_handle(&cluster_id).map_err(map_err)?;
-    let _writable = handle.writable().map_err(map_err)?;
-    let url = handle.profile.ksqldb_url.clone().ok_or_else(|| {
-        str_err(
-            "NOT_CONFIGURED",
-            "ksqlDB URL is not configured for this cluster",
-        )
-    })?;
-    let client = KsqlDbClient::new(url, handle.profile.admin_timeout_ms)
-        .map_err(|e| str_err("KSQL_ERROR", e.to_string()))?;
+    // Production Guard from the cached profile: no Kafka connection needed for a REST call.
+    let profile = state.writable_profile(&cluster_id).map_err(map_err)?;
+    let client = state.ksql_client(&profile)?;
     let res = client
         .execute_statement(&ksql, properties.unwrap_or_default())
         .await;
     state.log_write_activity(
         &cluster_id,
-        &handle.profile.name,
+        &profile.name,
         "KSQL_STATEMENT",
         &ksql.chars().take(80).collect::<String>(),
         None,
@@ -90,14 +69,7 @@ pub async fn prometheus_query_range(
     step_sec: u64,
 ) -> CmdResult<Vec<MetricSeries>> {
     let profile = state.find_profile(&cluster_id).map_err(map_err)?;
-    let url = profile.prometheus_url.ok_or_else(|| {
-        str_err(
-            "NOT_CONFIGURED",
-            "Prometheus URL is not configured for this cluster",
-        )
-    })?;
-    let client = PrometheusClient::new(url, profile.admin_timeout_ms)
-        .map_err(|e| str_err("PROMETHEUS_ERROR", e.to_string()))?;
+    let client = state.prometheus_client(&profile)?;
     client
         .query_range(&promql, start_sec, end_sec, step_sec.max(15))
         .await

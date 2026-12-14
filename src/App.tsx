@@ -324,7 +324,11 @@ export const App: React.FC = () => {
                 </button>
               </div>
             )}
-          <div className="flex-1 overflow-hidden">{renderActiveContent()}</div>
+          {/* Keyed by tab id: switching between two tabs of the same kind (e.g. two topics) must
+              remount the view so per-tab state and running streams don't leak across tabs. */}
+          <div key={activeTab?.id ?? "__none__"} className="flex-1 overflow-hidden">
+            {renderActiveContent()}
+          </div>
         </main>
       </div>
 

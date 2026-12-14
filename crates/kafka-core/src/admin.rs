@@ -13,6 +13,7 @@ use rdkafka::consumer::Consumer;
 use rdkafka::{Offset, TopicPartitionList};
 use serde::{Deserialize, Serialize};
 
+use crate::blocking::run_blocking;
 use crate::cluster::{ClusterHandle, ClusterOverview, WritableCluster};
 use crate::error::{KafkaUiError, Result};
 
@@ -107,54 +108,38 @@ pub async fn get_cluster_overview(
         }
     }
 
-    let timeout = handle.timeout();
-    let consumer = handle.metadata_consumer();
-    let md = consumer
-        .fetch_metadata(None, timeout)
-        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+    // Shared snapshot: one Metadata request serves overview, brokers, topics and groups.
+    let md = handle.cluster_metadata(force_refresh).await?;
 
-    let broker_count = md.brokers().len();
-    let controller_id = Some(md.orig_broker_id());
+    let broker_count = md.brokers.len();
+    let controller_id = Some(md.orig_broker_id);
     let mut topic_count = 0usize;
     let mut internal_topic_count = 0usize;
     let mut partition_count = 0usize;
     let mut under_replicated = 0usize;
     let mut offline = 0usize;
 
-    for t in md.topics() {
-        if is_internal_topic(t.name()) {
+    for t in &md.topics {
+        if is_internal_topic(&t.name) {
             internal_topic_count += 1;
         } else {
             topic_count += 1;
         }
-        for p in t.partitions() {
+        for p in &t.partitions {
             partition_count += 1;
-            if p.leader() < 0 {
+            if p.leader < 0 {
                 offline += 1;
             }
-            if p.isr().len() < p.replicas().len() {
+            if p.isr.len() < p.replicas.len() {
                 under_replicated += 1;
             }
         }
     }
 
-    let kafka_version = crate::cluster::detect_kafka_version(handle).await;
-    let mut features = handle.features.read().clone();
-    features.kafka_version = kafka_version.clone();
-
-    // Check broker delete.topic.enable
-    if let Some(first_broker) = md.brokers().first() {
-        if let Ok(cfgs) = describe_broker_configs(handle, first_broker.id()).await {
-            if let Some(dt) = cfgs.iter().find(|c| c.name == "delete.topic.enable") {
-                features.delete_topic_enable = dt.value.as_deref() != Some("false");
-            }
-            if let Some(auth) = cfgs.iter().find(|c| c.name == "authorizer.class.name") {
-                features.has_authorizer =
-                    auth.value.as_deref().is_some_and(|v| !v.trim().is_empty());
-            }
-        }
-    }
-    *handle.features.write() = features.clone();
+    // Version + delete.topic.enable + authorizer: probed once per handle (one DescribeConfigs),
+    // re-probed only on an explicit refresh.
+    let features = crate::cluster::ensure_features(handle, force_refresh).await;
+    let kafka_version = features.kafka_version.clone();
 
     let overview = ClusterOverview {
         cluster_id: handle.profile.id.clone(),
@@ -179,37 +164,34 @@ pub async fn get_cluster_overview(
 
 /// Phase 1.2: List brokers with leader and replica partition counts.
 pub async fn list_brokers(handle: &ClusterHandle) -> Result<Vec<BrokerInfo>> {
-    let md = handle
-        .metadata_consumer()
-        .fetch_metadata(None, handle.timeout())
-        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+    let md = handle.cluster_metadata(false).await?;
 
     let mut leader_counts: HashMap<i32, usize> = HashMap::new();
     let mut replica_counts: HashMap<i32, usize> = HashMap::new();
 
-    for t in md.topics() {
-        for p in t.partitions() {
-            if p.leader() >= 0 {
-                *leader_counts.entry(p.leader()).or_default() += 1;
+    for t in &md.topics {
+        for p in &t.partitions {
+            if p.leader >= 0 {
+                *leader_counts.entry(p.leader).or_default() += 1;
             }
-            for &r in p.replicas() {
+            for &r in &p.replicas {
                 *replica_counts.entry(r).or_default() += 1;
             }
         }
     }
 
-    let orig_id = md.orig_broker_id();
+    let orig_id = md.orig_broker_id;
     let mut brokers: Vec<BrokerInfo> = md
-        .brokers()
+        .brokers
         .iter()
         .map(|b| BrokerInfo {
-            id: b.id(),
-            host: b.host().to_string(),
-            port: b.port(),
+            id: b.id,
+            host: b.host.clone(),
+            port: b.port,
             rack: None,
-            is_controller: b.id() == orig_id,
-            leader_partitions: leader_counts.get(&b.id()).copied().unwrap_or(0),
-            replica_partitions: replica_counts.get(&b.id()).copied().unwrap_or(0),
+            is_controller: b.id == orig_id,
+            leader_partitions: leader_counts.get(&b.id).copied().unwrap_or(0),
+            replica_partitions: replica_counts.get(&b.id).copied().unwrap_or(0),
         })
         .collect();
     brokers.sort_by_key(|b| b.id);
@@ -295,10 +277,9 @@ fn list_offsets_batch(
     for &(topic, partition) in partitions {
         let _ = tpl.add_partition_offset(topic, partition, spec);
     }
-    match handle
-        .metadata_consumer()
-        .offsets_for_times(tpl, handle.timeout())
-    {
+    let consumer = handle.metadata_consumer();
+    let timeout = handle.timeout();
+    match run_blocking(|| consumer.offsets_for_times(tpl, timeout)) {
         Ok(resolved) => Some(
             resolved
                 .elements()
@@ -352,11 +333,13 @@ fn fetch_watermarks_fallback(
         return out;
     }
     let consumer = handle.metadata_consumer();
-    for &(topic, partition) in partitions {
-        if let Ok(wm) = consumer.fetch_watermarks(topic, partition, Duration::from_secs(3)) {
-            out.insert((topic.to_string(), partition), wm);
+    run_blocking(|| {
+        for &(topic, partition) in partitions {
+            if let Ok(wm) = consumer.fetch_watermarks(topic, partition, Duration::from_secs(3)) {
+                out.insert((topic.to_string(), partition), wm);
+            }
         }
-    }
+    });
     out
 }
 
@@ -377,39 +360,39 @@ pub(crate) fn fetch_end_offsets_batch(
         .collect()
 }
 
-/// Scan the whole cluster once: 1 Metadata request + batched ListOffsets.
-fn scan_all_topic_summaries(handle: &ClusterHandle) -> Result<Vec<TopicSummary>> {
-    let md = handle
-        .metadata_consumer()
-        .fetch_metadata(None, handle.timeout())
-        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+/// Scan the whole cluster once: shared Metadata snapshot + batched ListOffsets.
+async fn scan_all_topic_summaries(
+    handle: &ClusterHandle,
+    force_refresh: bool,
+) -> Result<Vec<TopicSummary>> {
+    let md = handle.cluster_metadata(force_refresh).await?;
 
     let all_partitions: Vec<(&str, i32)> = md
-        .topics()
+        .topics
         .iter()
-        .flat_map(|t| t.partitions().iter().map(move |p| (t.name(), p.id())))
+        .flat_map(|t| t.partitions.iter().map(move |p| (t.name.as_str(), p.id)))
         .collect();
     let watermarks = fetch_watermarks_batch(handle, &all_partitions);
 
     let mut topics: Vec<TopicSummary> = md
-        .topics()
+        .topics
         .iter()
         .map(|t| {
-            let parts = t.partitions();
+            let parts = &t.partitions;
             let estimated_total = parts
                 .iter()
-                .filter_map(|p| watermarks.get(&(t.name().to_string(), p.id())))
+                .filter_map(|p| watermarks.get(&(t.name.clone(), p.id)))
                 .fold(0i64, |acc, (low, high)| acc.saturating_add((high - low).max(0)));
             TopicSummary {
-                name: t.name().to_string(),
-                is_internal: is_internal_topic(t.name()),
+                name: t.name.clone(),
+                is_internal: is_internal_topic(&t.name),
                 partition_count: parts.len(),
-                replication_factor: parts.first().map(|p| p.replicas().len()).unwrap_or(0),
+                replication_factor: parts.first().map(|p| p.replicas.len()).unwrap_or(0),
                 under_replicated_partitions: parts
                     .iter()
-                    .filter(|p| p.isr().len() < p.replicas().len())
+                    .filter(|p| p.isr.len() < p.replicas.len())
                     .count(),
-                offline_partitions: parts.iter().filter(|p| p.leader() < 0).count(),
+                offline_partitions: parts.iter().filter(|p| p.leader < 0).count(),
                 estimated_messages: estimated_total.to_string(),
                 size_bytes: None,
                 cleanup_policy: None,
@@ -443,7 +426,7 @@ pub async fn list_topics(
     let all = match cached {
         Some(list) => list,
         None => {
-            let list = Arc::new(scan_all_topic_summaries(handle)?);
+            let list = Arc::new(scan_all_topic_summaries(handle, force_refresh).await?);
             *handle.topics_cache.write() = Some((Instant::now(), Arc::clone(&list)));
             list
         }
@@ -473,8 +456,7 @@ pub async fn list_topics(
 pub async fn get_topic_details(handle: &ClusterHandle, topic_name: &str) -> Result<TopicDetails> {
     let timeout = handle.timeout();
     let consumer = handle.metadata_consumer();
-    let md = consumer
-        .fetch_metadata(Some(topic_name), timeout)
+    let md = run_blocking(|| consumer.fetch_metadata(Some(topic_name), timeout))
         .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
 
     let topic_md = md

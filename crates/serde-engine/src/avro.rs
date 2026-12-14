@@ -1,17 +1,81 @@
-use apache_avro::{from_avro_datum, to_avro_datum, types::Value as AvroValue, Reader, Schema};
+use std::sync::{Arc, OnceLock};
+
+use apache_avro::{
+    from_avro_datum, from_avro_datum_schemata, to_avro_datum, types::Value as AvroValue, Reader,
+    Schema,
+};
 use serde_json::{Map, Value as JsonValue};
 
+use crate::cache::{schema_key, SchemaCache};
 use crate::{encode_confluent_wire_header, DecodedPayload, PayloadFormat, Result, SerdeError};
+
+/// A parsed Schema Registry Avro schema plus the parsed schemas it references.
+struct CompiledAvro {
+    writer: Schema,
+    /// Referenced schemas (dependencies first) followed by `writer`; empty when there are no
+    /// references, in which case the writer schema is self-contained.
+    schemata: Vec<Schema>,
+}
+
+fn avro_cache() -> &'static SchemaCache<Arc<CompiledAvro>> {
+    static CACHE: OnceLock<SchemaCache<Arc<CompiledAvro>>> = OnceLock::new();
+    CACHE.get_or_init(|| SchemaCache::new(512))
+}
+
+fn compiled_avro(
+    schema_id: u32,
+    raw_schema: &str,
+    references: &[(String, String)],
+) -> Result<Arc<CompiledAvro>> {
+    let key = schema_key(schema_id, raw_schema, references);
+    avro_cache().get_or_try_insert(key, || {
+        if references.is_empty() {
+            let writer =
+                Schema::parse_str(raw_schema).map_err(|e| SerdeError::Avro(e.to_string()))?;
+            return Ok(Arc::new(CompiledAvro {
+                writer,
+                schemata: Vec::new(),
+            }));
+        }
+        let inputs: Vec<&str> = references
+            .iter()
+            .map(|(_, src)| src.as_str())
+            .chain(std::iter::once(raw_schema))
+            .collect();
+        let schemata = Schema::parse_list(&inputs).map_err(|e| SerdeError::Avro(e.to_string()))?;
+        let writer = schemata
+            .last()
+            .cloned()
+            .ok_or_else(|| SerdeError::Avro("Empty Avro schema list".to_string()))?;
+        Ok(Arc::new(CompiledAvro { writer, schemata }))
+    })
+}
 
 pub fn decode_confluent_avro(
     schema_id: u32,
     raw_schema: &str,
     payload: &[u8],
 ) -> Result<DecodedPayload> {
-    let schema = Schema::parse_str(raw_schema).map_err(|e| SerdeError::Avro(e.to_string()))?;
+    decode_confluent_avro_with_refs(schema_id, raw_schema, &[], payload)
+}
+
+/// Decode a Confluent Avro payload; `references` are `(name, schema)` pairs, dependencies first.
+/// Parsed schemas are cached process-wide by schema id + schema fingerprint.
+pub fn decode_confluent_avro_with_refs(
+    schema_id: u32,
+    raw_schema: &str,
+    references: &[(String, String)],
+    payload: &[u8],
+) -> Result<DecodedPayload> {
+    let compiled = compiled_avro(schema_id, raw_schema, references)?;
     let mut slice = payload;
-    let datum =
-        from_avro_datum(&schema, &mut slice, None).map_err(|e| SerdeError::Avro(e.to_string()))?;
+    let datum = if compiled.schemata.is_empty() {
+        from_avro_datum(&compiled.writer, &mut slice, None)
+    } else {
+        let schemata: Vec<&Schema> = compiled.schemata.iter().collect();
+        from_avro_datum_schemata(&compiled.writer, schemata, &mut slice, None)
+    }
+    .map_err(|e| SerdeError::Avro(e.to_string()))?;
     let json_val = avro_to_json(&datum);
     let pretty = serde_json::to_string_pretty(&json_val)?;
     Ok(DecodedPayload {
@@ -28,12 +92,13 @@ pub fn encode_confluent_avro(
     raw_schema: &str,
     json_payload: &str,
 ) -> Result<Vec<u8>> {
-    let schema = Schema::parse_str(raw_schema).map_err(|e| SerdeError::Avro(e.to_string()))?;
+    let compiled = compiled_avro(schema_id, raw_schema, &[])?;
+    let schema = &compiled.writer;
     let json_val: JsonValue = serde_json::from_str(json_payload)?;
     let avro_val = json_to_avro(&json_val)
-        .resolve(&schema)
+        .resolve(schema)
         .map_err(|e| SerdeError::Avro(e.to_string()))?;
-    let encoded = to_avro_datum(&schema, avro_val).map_err(|e| SerdeError::Avro(e.to_string()))?;
+    let encoded = to_avro_datum(schema, avro_val).map_err(|e| SerdeError::Avro(e.to_string()))?;
     Ok(encode_confluent_wire_header(schema_id, &encoded))
 }
 

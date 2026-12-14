@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { X } from "lucide-react";
 import { formatJsonLossless, type KafkaMessageDto } from "@/bindings";
 import { useEscapeKey } from "@/hooks/useModalDismiss";
@@ -13,10 +13,20 @@ interface Props {
 export const DiffMessagesModal: React.FC<Props> = ({ open, left, right, onClose }) => {
   useEscapeKey(open, onClose);
 
+  // Formatting is memoized per message so parent re-renders (e.g. stream batches) don't re-parse.
+  const leftValue = open ? left?.value : undefined;
+  const rightValue = open ? right?.value : undefined;
+  const leftLines = useMemo(
+    () => (leftValue ? formatJsonLossless(leftValue) : "null").split("\n"),
+    [leftValue]
+  );
+  const rightLines = useMemo(
+    () => (rightValue ? formatJsonLossless(rightValue) : "null").split("\n"),
+    [rightValue]
+  );
+
   if (!open) return null;
 
-  const leftLines = (left?.value ? formatJsonLossless(left.value) : "null").split("\n");
-  const rightLines = (right?.value ? formatJsonLossless(right.value) : "null").split("\n");
   const maxLen = Math.max(leftLines.length, rightLines.length);
 
   return (

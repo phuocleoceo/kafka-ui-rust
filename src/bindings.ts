@@ -303,6 +303,14 @@ export interface ConsumerGroupSummary {
   coordinatorId?: number | null;
 }
 
+export interface ConsumerGroupLag {
+  groupId: string;
+  membersCount: number | null;
+  topicsCount: number;
+  /** 64-bit integer encoded as a string; null when unknown. */
+  totalLag: string | null;
+}
+
 export interface ConsumerGroupDetails {
   summary: ConsumerGroupSummary;
   members: { memberId: string; clientId: string; clientHost: string; assignedPartitions: string[] }[];
@@ -696,8 +704,11 @@ export const api = {
   listAvailableSerdes: () => call<string[]>("list_available_serdes_cmd"),
 
   // Consumer Groups
-  listConsumerGroups: (clusterId: string) =>
-    call<ConsumerGroupSummary[]>("list_consumer_groups_cmd", { clusterId }),
+  listConsumerGroups: (clusterId: string, forceRefresh?: boolean) =>
+    call<ConsumerGroupSummary[]>("list_consumer_groups_cmd", { clusterId, forceRefresh }),
+  /** Per-group members/topics/lag for up to 200 group ids per call. */
+  consumerGroupsLag: (clusterId: string, groupIds: string[]) =>
+    call<ConsumerGroupLag[]>("consumer_groups_lag_cmd", { clusterId, groupIds }),
   describeConsumerGroup: (clusterId: string, groupId: string) =>
     call<ConsumerGroupDetails>("describe_consumer_group_cmd", { clusterId, groupId }),
   resetConsumerGroupOffsets: (clusterId: string, request: ResetOffsetsRequest) =>

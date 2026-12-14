@@ -11,14 +11,88 @@ use parking_lot::RwLock;
 use rdkafka::admin::AdminClient;
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer};
+use rdkafka::metadata::Metadata;
 use rdkafka::producer::FutureProducer;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use crate::blocking::run_blocking;
 use crate::error::{KafkaUiError, Result};
 use crate::ssh_tunnel::BrokerRewriteContext;
 
 static CLIENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// How long a full-cluster metadata snapshot is shared between screens before re-fetching.
+const METADATA_TTL: Duration = Duration::from_secs(10);
+
+/// Broker entry of a [`ClusterMetadata`] snapshot.
+#[derive(Debug, Clone)]
+pub struct BrokerMeta {
+    pub id: i32,
+    pub host: String,
+    pub port: i32,
+}
+
+/// Partition entry of a [`ClusterMetadata`] snapshot.
+#[derive(Debug, Clone)]
+pub struct PartitionMeta {
+    pub id: i32,
+    pub leader: i32,
+    pub replicas: Vec<i32>,
+    pub isr: Vec<i32>,
+}
+
+/// Topic entry of a [`ClusterMetadata`] snapshot.
+#[derive(Debug, Clone)]
+pub struct TopicMeta {
+    pub name: String,
+    pub partitions: Vec<PartitionMeta>,
+}
+
+/// Owned copy of a full (all topics) librdkafka Metadata response, shared by the overview,
+/// brokers, topics and consumer-group screens.
+#[derive(Debug, Clone)]
+pub struct ClusterMetadata {
+    pub brokers: Vec<BrokerMeta>,
+    pub orig_broker_id: i32,
+    pub topics: Vec<TopicMeta>,
+}
+
+impl ClusterMetadata {
+    fn from_rdkafka(md: &Metadata) -> Self {
+        Self {
+            brokers: md
+                .brokers()
+                .iter()
+                .map(|b| BrokerMeta {
+                    id: b.id(),
+                    host: b.host().to_string(),
+                    port: b.port(),
+                })
+                .collect(),
+            orig_broker_id: md.orig_broker_id(),
+            topics: md
+                .topics()
+                .iter()
+                .map(|t| TopicMeta {
+                    name: t.name().to_string(),
+                    partitions: t
+                        .partitions()
+                        .iter()
+                        .map(|p| PartitionMeta {
+                            id: p.id(),
+                            leader: p.leader(),
+                            replicas: p.replicas().to_vec(),
+                            isr: p.isr().to_vec(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+pub type Cached<T> = RwLock<Option<(Instant, Arc<T>)>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,7 +227,17 @@ pub struct ClusterHandle {
     /// Short-lived snapshot of ALL topic summaries (internal included, sorted by name).
     /// Search / internal-toggle are applied on this snapshot so typing in the search box
     /// never re-scans the whole cluster.
-    pub topics_cache: RwLock<Option<(Instant, Arc<Vec<crate::admin::TopicSummary>>)>>,
+    pub topics_cache: Cached<Vec<crate::admin::TopicSummary>>,
+    /// Short-lived consumer group list (see `consumer_groups::list_consumer_groups`).
+    pub groups_cache: Cached<Vec<crate::consumer_groups::ConsumerGroupSummary>>,
+    /// Full-cluster metadata snapshot (`METADATA_TTL`), fetched by one caller at a time.
+    metadata_cache: Cached<ClusterMetadata>,
+    metadata_fetch: Mutex<()>,
+    /// Version + broker feature probe runs once per handle (or on explicit refresh).
+    features_probed_at: parking_lot::Mutex<Option<Instant>>,
+    features_probe: Mutex<()>,
+    /// One wire client (and its connection pool) per handle.
+    wire: parking_lot::Mutex<Option<KafkaWireClient>>,
     last_used: RwLock<Instant>,
 }
 
@@ -196,6 +280,12 @@ impl ClusterHandle {
             features: RwLock::new(ClusterFeatures::default()),
             overview_cache: RwLock::new(None),
             topics_cache: RwLock::new(None),
+            groups_cache: RwLock::new(None),
+            metadata_cache: RwLock::new(None),
+            metadata_fetch: Mutex::new(()),
+            features_probed_at: parking_lot::Mutex::new(None),
+            features_probe: Mutex::new(()),
+            wire: parking_lot::Mutex::new(None),
             last_used: RwLock::new(Instant::now()),
         })
     }
@@ -247,10 +337,62 @@ impl ClusterHandle {
     pub fn invalidate_overview_cache(&self) {
         *self.overview_cache.write() = None;
         *self.topics_cache.write() = None;
+        *self.groups_cache.write() = None;
+        *self.metadata_cache.write() = None;
     }
 
-    /// Build a focused `kafka-wire` client reusing profile TLS/SASL credentials.
+    pub fn invalidate_groups_cache(&self) {
+        *self.groups_cache.write() = None;
+    }
+
+    /// Full-cluster metadata, shared for `METADATA_TTL`. Concurrent callers wait for a single
+    /// in-flight fetch instead of each sending their own Metadata request.
+    pub async fn cluster_metadata(&self, force_refresh: bool) -> Result<Arc<ClusterMetadata>> {
+        let requested_at = Instant::now();
+        if !force_refresh {
+            let cached = self.metadata_cache.read().clone();
+            if let Some((at, md)) = cached {
+                if at.elapsed() < METADATA_TTL {
+                    return Ok(md);
+                }
+            }
+        }
+
+        let _fetching = self.metadata_fetch.lock().await;
+        // Someone else may have fetched while we waited for the lock.
+        let cached = self.metadata_cache.read().clone();
+        if let Some((at, md)) = cached {
+            if at >= requested_at || (!force_refresh && at.elapsed() < METADATA_TTL) {
+                return Ok(md);
+            }
+        }
+
+        let timeout = self.timeout();
+        let consumer = self.metadata_consumer();
+        let snapshot = run_blocking(|| {
+            consumer
+                .fetch_metadata(None, timeout)
+                .map(|md| ClusterMetadata::from_rdkafka(&md))
+        })
+        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+        let snapshot = Arc::new(snapshot);
+        *self.metadata_cache.write() = Some((Instant::now(), Arc::clone(&snapshot)));
+        Ok(snapshot)
+    }
+
+    /// Focused `kafka-wire` client reusing profile TLS/SASL credentials. Built once per handle;
+    /// clones share one pool of authenticated broker connections.
     pub fn wire_client(&self) -> Result<KafkaWireClient> {
+        let mut slot = self.wire.lock();
+        if let Some(client) = slot.as_ref() {
+            return Ok(client.clone());
+        }
+        let client = self.build_wire_client()?;
+        *slot = Some(client.clone());
+        Ok(client)
+    }
+
+    fn build_wire_client(&self) -> Result<KafkaWireClient> {
         let auth = match self.profile.security_protocol {
             SecurityProtocol::Plaintext | SecurityProtocol::Ssl => WireAuth::None,
             SecurityProtocol::SaslPlaintext | SecurityProtocol::SaslSsl => {
@@ -301,12 +443,21 @@ impl ClusterHandle {
             .filter(|s| !s.is_empty())
             .collect();
 
+        let broker_rewrites = self
+            .profile
+            .ssh_tunnel
+            .as_ref()
+            .filter(|t| t.enabled)
+            .map(|t| t.broker_rewrite_map.clone())
+            .unwrap_or_default();
+
         Ok(KafkaWireClient::new(WireConfig {
             bootstrap_servers,
             tls,
             auth,
             client_id: make_client_id("wire"),
             timeout_ms: self.profile.admin_timeout_ms,
+            broker_rewrites,
         }))
     }
 }
@@ -456,7 +607,9 @@ pub async fn test_connection(
     let mut test_profile = profile.clone();
     test_profile.admin_timeout_ms = timeout_ms.max(1_000);
 
-    let handle = match ClusterHandle::connect(test_profile, secrets) {
+    // Builds 3 librdkafka clients and reads keychain secrets: keep it off the async worker.
+    let connected = run_blocking(|| ClusterHandle::connect(test_profile, secrets));
+    let handle = match connected {
         Ok(h) => h,
         Err(e) => {
             return TestConnectionResult {
@@ -471,32 +624,21 @@ pub async fn test_connection(
         }
     };
 
-    let timeout = Duration::from_millis(timeout_ms.max(1_000));
-    let meta_res = tokio::task::spawn_blocking(move || {
-        let md = handle
-            .metadata_consumer()
-            .fetch_metadata(None, timeout)
-            .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
-        let broker_count = md.brokers().len();
-        let orig_broker = md.orig_broker_id();
-        Ok::<_, KafkaUiError>((handle, broker_count, orig_broker))
-    })
-    .await;
-
-    match meta_res {
-        Ok(Ok((handle, broker_count, controller_id))) => {
+    match handle.cluster_metadata(true).await {
+        Ok(md) => {
+            // Reuses the snapshot above for the broker list (no second Metadata request).
             let kafka_version = detect_kafka_version(&handle).await;
             TestConnectionResult {
                 ok: true,
                 latency_ms: start.elapsed().as_millis() as u64,
                 cluster_id: Some(handle.profile.id.clone()),
-                broker_count,
-                controller_id: Some(controller_id),
+                broker_count: md.brokers.len(),
+                controller_id: Some(md.orig_broker_id),
                 kafka_version,
                 error: None,
             }
         }
-        Ok(Err(e)) => TestConnectionResult {
+        Err(e) => TestConnectionResult {
             ok: false,
             latency_ms: start.elapsed().as_millis() as u64,
             cluster_id: None,
@@ -505,58 +647,79 @@ pub async fn test_connection(
             kafka_version: "unknown".to_string(),
             error: Some(e.to_ui_payload()),
         },
-        Err(join_err) => TestConnectionResult {
-            ok: false,
-            latency_ms: start.elapsed().as_millis() as u64,
-            cluster_id: None,
-            broker_count: 0,
-            controller_id: None,
-            kafka_version: "unknown".to_string(),
-            error: Some(KafkaUiError::Kafka(join_err.to_string()).to_ui_payload()),
-        },
     }
 }
 
-/// Detect Kafka version:
+/// Detect Kafka version (cached per handle, see [`ensure_features`]):
 /// 1) Read broker config `inter.broker.protocol.version`
 /// 2) Fallback to `metadata.version`
 /// 3) Fallback to `kafka-wire` ApiVersions inference (`>= 3.7`, `>= 4.0`, etc.)
 pub async fn detect_kafka_version(handle: &ClusterHandle) -> String {
-    if let Ok(brokers) = crate::admin::list_brokers(handle).await {
-        if let Some(first) = brokers.first() {
-            if let Ok(cfgs) = crate::admin::describe_broker_configs(handle, first.id).await {
-                if let Some(ibp) = cfgs
-                    .iter()
-                    .find(|c| c.name == "inter.broker.protocol.version")
-                    .and_then(|c| c.value.as_ref())
-                    .filter(|v| !v.is_empty())
-                {
-                    return ibp.clone();
+    ensure_features(handle, false).await.kafka_version
+}
+
+/// Kafka version + broker feature flags (`delete.topic.enable`, authorizer), probed ONCE per
+/// handle with a single DescribeConfigs call (plus ApiVersions only if that is denied).
+/// `force_refresh` re-probes (explicit UI refresh).
+pub async fn ensure_features(handle: &ClusterHandle, force_refresh: bool) -> ClusterFeatures {
+    let probed_at = *handle.features_probed_at.lock();
+    if !force_refresh && probed_at.is_some() {
+        return handle.features.read().clone();
+    }
+    let requested_at = Instant::now();
+    let _probing = handle.features_probe.lock().await;
+    // A probe that finished while we waited is as good as our own.
+    let probed_at = *handle.features_probed_at.lock();
+    if probed_at.is_some_and(|at| !force_refresh || at >= requested_at) {
+        return handle.features.read().clone();
+    }
+
+    let mut features = handle.features.read().clone();
+    let mut version: Option<String> = None;
+
+    if let Ok(md) = handle.cluster_metadata(false).await {
+        if let Some(broker_id) = md.brokers.iter().map(|b| b.id).min() {
+            if let Ok(cfgs) = crate::admin::describe_broker_configs(handle, broker_id).await {
+                let value_of = |name: &str| {
+                    cfgs.iter()
+                        .find(|c| c.name == name)
+                        .and_then(|c| c.value.clone())
+                        .filter(|v| !v.trim().is_empty())
+                };
+                version = value_of("inter.broker.protocol.version")
+                    .or_else(|| value_of("metadata.version"));
+                if let Some(dt) = cfgs.iter().find(|c| c.name == "delete.topic.enable") {
+                    features.delete_topic_enable = dt.value.as_deref() != Some("false");
                 }
-                if let Some(mv) = cfgs
-                    .iter()
-                    .find(|c| c.name == "metadata.version")
-                    .and_then(|c| c.value.as_ref())
-                    .filter(|v| !v.is_empty())
-                {
-                    return mv.clone();
+                if let Some(auth) = cfgs.iter().find(|c| c.name == "authorizer.class.name") {
+                    features.has_authorizer =
+                        auth.value.as_deref().is_some_and(|v| !v.trim().is_empty());
                 }
             }
         }
     }
 
-    if let Ok(wire) = handle.wire_client() {
-        if let Ok(inferred) = wire.infer_version_from_api_versions().await {
-            return inferred;
+    if version.is_none() {
+        if let Ok(wire) = handle.wire_client() {
+            if let Ok(inferred) = wire.infer_version_from_api_versions().await {
+                version = Some(inferred);
+            }
         }
     }
 
-    "unknown".to_string()
+    features.kafka_version = version.unwrap_or_else(|| "unknown".to_string());
+    *handle.features.write() = features.clone();
+    *handle.features_probed_at.lock() = Some(Instant::now());
+    features
 }
+
+/// Per-cluster slot: the first caller connects while holding the slot lock, concurrent
+/// callers for the same cluster wait for it instead of building their own handle.
+type HandleSlot = parking_lot::Mutex<Option<Arc<ClusterHandle>>>;
 
 /// Pool managing lazy cluster handles and idle connection eviction.
 pub struct ClusterPool {
-    handles: DashMap<String, Arc<ClusterHandle>>,
+    handles: DashMap<String, Arc<HandleSlot>>,
     secrets: Arc<SecretManager>,
 }
 
@@ -569,15 +732,18 @@ impl ClusterPool {
     }
 
     pub fn get_or_connect(&self, profile: &ClusterProfile) -> Result<Arc<ClusterHandle>> {
-        if let Some(existing) = self.handles.get(&profile.id) {
+        // Clone the slot out so the DashMap shard lock is released before the slow connect.
+        let slot = Arc::clone(self.handles.entry(profile.id.clone()).or_default().value());
+        let mut guard = slot.lock();
+        if let Some(existing) = guard.as_ref() {
             existing.touch();
-            return Ok(existing.clone());
+            return Ok(Arc::clone(existing));
         }
-        let handle = Arc::new(ClusterHandle::connect(
-            profile.clone(),
-            self.secrets.clone(),
-        )?);
-        self.handles.insert(profile.id.clone(), handle.clone());
+        // Builds 3 librdkafka clients and reads keychain secrets.
+        let connected =
+            run_blocking(|| ClusterHandle::connect(profile.clone(), self.secrets.clone()));
+        let handle = Arc::new(connected?);
+        *guard = Some(Arc::clone(&handle));
         Ok(handle)
     }
 
@@ -586,10 +752,17 @@ impl ClusterPool {
     }
 
     pub fn evict_idle(&self, max_idle: Duration) {
+        // `try_lock`: a slot that is busy connecting is in use, never idle.
         let stale_ids: Vec<String> = self
             .handles
             .iter()
-            .filter(|entry| entry.value().idle_duration() > max_idle)
+            .filter(|entry| match entry.value().try_lock() {
+                Some(slot) => match slot.as_ref() {
+                    Some(h) => h.idle_duration() > max_idle,
+                    None => true,
+                },
+                None => false,
+            })
             .map(|entry| entry.key().clone())
             .collect();
         for id in stale_ids {
@@ -598,8 +771,17 @@ impl ClusterPool {
         }
     }
 
+    /// Ids with a live handle, including one being connected right now (locked slot), so
+    /// "evict all" also drops handles built from a profile that is about to change.
     pub fn connected_ids(&self) -> Vec<String> {
-        self.handles.iter().map(|e| e.key().clone()).collect()
+        self.handles
+            .iter()
+            .filter(|e| match e.value().try_lock() {
+                Some(slot) => slot.is_some(),
+                None => true,
+            })
+            .map(|e| e.key().clone())
+            .collect()
     }
 }
 

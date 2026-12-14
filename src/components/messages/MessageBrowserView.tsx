@@ -1,4 +1,13 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
@@ -26,7 +35,7 @@ import {
 } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
 import { useEscapeKey } from "@/hooks/useModalDismiss";
-import { t } from "@/i18n";
+import { t, type Locale } from "@/i18n";
 import { ProduceModal } from "./ProduceModal";
 import { DiffMessagesModal } from "./DiffMessagesModal";
 import { JsonPayloadViewer } from "./JsonPayloadViewer";
@@ -41,6 +50,64 @@ interface Props {
 }
 
 const MAX_RING_BUFFER = 5000;
+/** Values are truncated in the stream (cheap IPC); the inspector fetches the full value on demand. */
+const STREAM_VALUE_TRUNCATE_BYTES = 2048;
+/** Row previews only need the first few hundred characters. */
+const ROW_PREVIEW_CHARS = 300;
+
+interface TelemetryState {
+  phase: string;
+  consumed: string;
+  matched: string;
+  errors: string;
+  rate: number;
+}
+
+const INITIAL_TELEMETRY: TelemetryState = {
+  phase: "Ready",
+  consumed: "0",
+  matched: "0",
+  errors: "0",
+  rate: 0,
+};
+
+/**
+ * Tiny external store for high-frequency stream telemetry (phase + counters), so updates
+ * re-render only the telemetry strip instead of the whole browser + inspector.
+ */
+function createTelemetryStore() {
+  let state = INITIAL_TELEMETRY;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => state,
+    set: (patch: Partial<TelemetryState>) => {
+      state = { ...state, ...patch };
+      listeners.forEach((l) => l());
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+type TelemetryStore = ReturnType<typeof createTelemetryStore>;
+
+const TelemetryStats: React.FC<{ store: TelemetryStore }> = ({ store }) => {
+  const s = useSyncExternalStore(store.subscribe, store.get);
+  return (
+    <div className="flex items-center gap-3">
+      <span>
+        Phase: <strong className="text-foreground">{s.phase}</strong>
+      </span>
+      <span>Scanned: {s.consumed}</span>
+      <span>Matched: {s.matched}</span>
+      <span>Rate: {s.rate} msg/s</span>
+      {Number(s.errors) > 0 && <span className="text-amber-400">Filter Errors: {s.errors}</span>}
+    </div>
+  );
+};
 
 export const MessageBrowserView: React.FC<Props> = ({
   clusterView,
@@ -73,13 +140,9 @@ export const MessageBrowserView: React.FC<Props> = ({
   const [selectedMsg, setSelectedMsg] = useState<KafkaMessageDto | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [phase, setPhase] = useState<string>("Ready");
-  const [stats, setStats] = useState({
-    consumed: "0",
-    matched: "0",
-    errors: "0",
-    rate: 0,
-  });
+  const [telemetry] = useState(createTelemetryStore);
+  // SerDes used by the current result set (the selects may change after fetching).
+  const [streamSerdes, setStreamSerdes] = useState({ key: keySerde, value: valueSerde });
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [reachedLimit, setReachedLimit] = useState(false);
 
@@ -94,7 +157,46 @@ export const MessageBrowserView: React.FC<Props> = ({
   const [filterNameInput, setFilterNameInput] = useState("");
 
   const streamIdRef = useRef<string | null>(null);
+  // Incremented per stream start/stop: events from superseded streams are ignored.
+  const streamGenRef = useRef(0);
   const listParentRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const selectedMsgRef = useRef(selectedMsg);
+  selectedMsgRef.current = selectedMsg;
+
+  // Streamed values are truncated; load the full message for the inspector (cached per offset).
+  const needsFull = Boolean(selectedMsg?.valueTruncated);
+  const fullQ = useQuery({
+    queryKey: [
+      "message-full",
+      cluster.id,
+      topicName,
+      selectedMsg?.partition,
+      selectedMsg?.offset,
+      streamSerdes.key,
+      streamSerdes.value,
+    ],
+    queryFn: () =>
+      api.getMessageFull(
+        cluster.id,
+        topicName,
+        selectedMsg!.partition,
+        selectedMsg!.offset,
+        streamSerdes.key,
+        streamSerdes.value
+      ),
+    enabled: needsFull,
+    staleTime: Infinity,
+    gcTime: 60_000,
+    retry: false,
+  });
+  /** The selected message with its full value, or null while it is still loading. */
+  const detailMsg: KafkaMessageDto | null = !selectedMsg
+    ? null
+    : needsFull
+    ? fullQ.data ?? null
+    : selectedMsg;
 
   useEscapeKey(replayOpen, () => setReplayOpen(false));
 
@@ -124,9 +226,12 @@ export const MessageBrowserView: React.FC<Props> = ({
   }, [resizingDrawer]);
 
   useEffect(() => {
-    if (messages.length === 0 || produceOpen || diffOpen || replayOpen) return;
+    if (produceOpen || diffOpen || replayOpen) return;
 
+    // Reads messages/selection from refs so the listener is not re-registered per stream batch.
     const handleKeyDown = (e: KeyboardEvent) => {
+      const msgs = messagesRef.current;
+      if (msgs.length === 0) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -138,27 +243,26 @@ export const MessageBrowserView: React.FC<Props> = ({
         return;
       }
 
+      const current = selectedMsgRef.current;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        const currentIdx = selectedMsg
-          ? messages.findIndex(
-              (m) => m.partition === selectedMsg.partition && m.offset === selectedMsg.offset
-            )
+        const currentIdx = current
+          ? msgs.findIndex((m) => m.partition === current.partition && m.offset === current.offset)
           : -1;
         const nextIdx =
           e.key === "ArrowDown"
             ? currentIdx < 0
               ? 0
-              : Math.min(messages.length - 1, currentIdx + 1)
+              : Math.min(msgs.length - 1, currentIdx + 1)
             : currentIdx < 0
             ? 0
             : Math.max(0, currentIdx - 1);
-        const nextMsg = messages[nextIdx];
+        const nextMsg = msgs[nextIdx];
         if (nextMsg) {
           setSelectedMsg(nextMsg);
           rowVirtualizer.scrollToIndex(nextIdx, { align: "auto" });
         }
-      } else if (e.key === "Escape" && selectedMsg) {
+      } else if (e.key === "Escape" && current) {
         e.preventDefault();
         setSelectedMsg(null);
       }
@@ -166,10 +270,14 @@ export const MessageBrowserView: React.FC<Props> = ({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [messages, selectedMsg, produceOpen, diffOpen, replayOpen, rowVirtualizer]);
+  }, [produceOpen, diffOpen, replayOpen, rowVirtualizer]);
 
-  const savedFilters = (workspace?.savedFilters ?? []).filter(
-    (f) => f.clusterId === cluster.id && (!f.topic || f.topic === topicName)
+  const savedFilters = useMemo(
+    () =>
+      (workspace?.savedFilters ?? []).filter(
+        (f) => f.clusterId === cluster.id && (!f.topic || f.topic === topicName)
+      ),
+    [workspace, cluster.id, topicName]
   );
 
   const handleSaveFilter = async () => {
@@ -212,20 +320,24 @@ export const MessageBrowserView: React.FC<Props> = ({
 
   useEffect(() => {
     return () => {
+      streamGenRef.current += 1;
       if (streamIdRef.current) {
         api.cancelMessageStream(streamIdRef.current).catch(() => {});
+        streamIdRef.current = null;
       }
     };
   }, []);
 
   const stopStream = async () => {
+    streamGenRef.current += 1;
     if (streamIdRef.current) {
-      await api.cancelMessageStream(streamIdRef.current).catch(() => {});
+      const sid = streamIdRef.current;
       streamIdRef.current = null;
+      await api.cancelMessageStream(sid).catch(() => {});
     }
     setStreaming(false);
     setPaused(false);
-    setPhase("Stopped");
+    telemetry.set({ phase: "Stopped" });
   };
 
   const runBrowse = async (cursorId?: string | null) => {
@@ -235,10 +347,13 @@ export const MessageBrowserView: React.FC<Props> = ({
       setSelectedMsg(null);
       setNextCursor(null);
     }
+    const gen = ++streamGenRef.current;
+    const isCurrent = () => streamGenRef.current === gen;
     setStreaming(true);
     setPaused(false);
     setReachedLimit(false);
-    setPhase("Starting stream...");
+    setStreamSerdes({ key: keySerde, value: valueSerde });
+    telemetry.set({ phase: "Starting stream..." });
 
     const parts = partitionFilter === "all" ? [] : [Number(partitionFilter)];
     const partitionOffsets: Record<number, string> = {};
@@ -275,13 +390,14 @@ export const MessageBrowserView: React.FC<Props> = ({
           keySerde,
           valueSerde,
           isolationLevel,
-          valueTruncateBytes: 65536,
+          valueTruncateBytes: STREAM_VALUE_TRUNCATE_BYTES,
           maxScanMessages: 100000,
           maxScanMs: 30000,
         },
         (evt) => {
+          if (!isCurrent()) return;
           if (evt.kind === "phase") {
-            setPhase(evt.name);
+            telemetry.set({ phase: evt.name });
           } else if (evt.kind === "messages") {
             setMessages((prev) => {
               const merged = [...prev, ...evt.messages];
@@ -290,7 +406,7 @@ export const MessageBrowserView: React.FC<Props> = ({
                 : merged;
             });
           } else if (evt.kind === "consuming") {
-            setStats({
+            telemetry.set({
               consumed: evt.messages_consumed,
               matched: evt.matched_count,
               errors: evt.filter_apply_errors,
@@ -300,18 +416,24 @@ export const MessageBrowserView: React.FC<Props> = ({
             setStreaming(false);
             setNextCursor(evt.next_cursor ?? null);
             setReachedLimit(evt.reached_scan_limit);
-            setPhase("Done");
+            telemetry.set({ phase: "Done" });
             streamIdRef.current = null;
           } else if (evt.kind === "error") {
             setStreaming(false);
-            setPhase(`Error: ${evt.error.message}`);
+            telemetry.set({ phase: `Error: ${evt.error.message}` });
             showToast("error", evt.error.message, evt.error.hint ?? undefined);
             streamIdRef.current = null;
           }
         }
       );
+      if (!isCurrent()) {
+        // Stopped, restarted or unmounted while the stream was starting: don't leak it.
+        api.cancelMessageStream(sid).catch(() => {});
+        return;
+      }
       streamIdRef.current = sid;
     } catch (e) {
+      if (!isCurrent()) return;
       setStreaming(false);
       showToast("error", "Stream failed", extractErrorMessage(e).message);
     }
@@ -325,7 +447,7 @@ export const MessageBrowserView: React.FC<Props> = ({
   };
 
   const handleTestFilter = async () => {
-    const sample = selectedMsg ?? messages[0];
+    const sample = detailMsg ?? selectedMsg ?? messages[0];
     const res = await api.testMessageFilter(
       {
         mode: filterMode,
@@ -348,32 +470,54 @@ export const MessageBrowserView: React.FC<Props> = ({
     }
   };
 
-  const handleLoadFull = async (msg: KafkaMessageDto) => {
-    try {
-      const full = await api.getMessageFull(
-        cluster.id,
-        topicName,
-        msg.partition,
-        msg.offset,
-        keySerde,
-        valueSerde
-      );
-      setSelectedMsg(full);
-    } catch (e) {
-      showToast("error", "Failed to load full payload", extractErrorMessage(e).message);
-    }
-  };
-
   const handleExport = async (format: "json" | "jsonl" | "csv") => {
     if (messages.length === 0) return;
     const outPath = `/tmp/${topicName}-${Date.now()}.${format}`;
     try {
       const count = await api.exportMessages(messages, format, outPath);
-      showToast("success", `Exported ${count} messages to ${outPath}`);
+      // Export uses the streamed rows, whose values are truncated to keep IPC cheap.
+      const truncated = messages.reduce((n, m) => n + (m.valueTruncated ? 1 : 0), 0);
+      showToast(
+        "success",
+        `Exported ${count} messages to ${outPath}`,
+        truncated > 0
+          ? `${truncated} ${t(locale, "exportTruncatedValues")} (${STREAM_VALUE_TRUNCATE_BYTES} B)`
+          : undefined
+      );
     } catch (e) {
       showToast("error", "Export failed", extractErrorMessage(e).message);
     }
   };
+
+  // Stable callbacks so the memoized inspector doesn't re-render on every stream batch.
+  const refetchFull = fullQ.refetch;
+  const retryFull = useCallback(() => {
+    void refetchFull();
+  }, [refetchFull]);
+  const startResize = useCallback(() => setResizingDrawer(true), []);
+  const closeInspector = useCallback(() => setSelectedMsg(null), []);
+  const openReplay = useCallback(() => setReplayOpen(true), []);
+  const handleDiffA = useCallback(
+    (m: KafkaMessageDto) => {
+      setDiffSlot(0, m);
+      showToast("info", "Set as Diff Left (A)");
+    },
+    [setDiffSlot, showToast]
+  );
+  const handleDiffB = useCallback(
+    (m: KafkaMessageDto) => {
+      setDiffSlot(1, m);
+      setDiffOpen(true);
+    },
+    [setDiffSlot]
+  );
+  const handleCopyValue = useCallback(
+    (m: KafkaMessageDto) => {
+      navigator.clipboard?.writeText(m.value ?? "");
+      showToast("success", "Copied value to clipboard");
+    },
+    [showToast]
+  );
 
   return (
     <div className="flex h-full flex-col overflow-hidden text-xs">
@@ -599,6 +743,7 @@ export const MessageBrowserView: React.FC<Props> = ({
               key={fmt}
               disabled={messages.length === 0}
               onClick={() => handleExport(fmt)}
+              title={t(locale, "exportTruncatedHint")}
               className="rounded border border-border px-1.5 py-0.5 uppercase hover:bg-muted disabled:opacity-40"
             >
               {fmt}
@@ -663,15 +808,7 @@ export const MessageBrowserView: React.FC<Props> = ({
 
       {/* Telemetry Strip */}
       <div className="flex items-center justify-between border-b border-border bg-card/30 px-4 py-1 text-[11px] text-muted-foreground">
-        <div className="flex items-center gap-3">
-          <span>Phase: <strong className="text-foreground">{phase}</strong></span>
-          <span>Scanned: {stats.consumed}</span>
-          <span>Matched: {stats.matched}</span>
-          <span>Rate: {stats.rate} msg/s</span>
-          {Number(stats.errors) > 0 && (
-            <span className="text-amber-400">Filter Errors: {stats.errors}</span>
-          )}
-        </div>
+        <TelemetryStats store={telemetry} />
         <div className="flex items-center gap-2">
           {reachedLimit && <span className="text-amber-400">Scan limit reached</span>}
           {nextCursor && !streaming && (
@@ -736,7 +873,7 @@ export const MessageBrowserView: React.FC<Props> = ({
                         TOMBSTONE (null)
                       </span>
                     ) : (
-                      m.value.replace(/\s+/g, " ")
+                      m.value.slice(0, ROW_PREVIEW_CHARS).replace(/\s+/g, " ")
                     )}
                   </span>
                 </div>
@@ -752,151 +889,22 @@ export const MessageBrowserView: React.FC<Props> = ({
 
         {/* Detail Inspector */}
         {selectedMsg && (
-          <div
-            style={{ width: `${drawerWidth}px` }}
-            className="relative flex shrink-0 flex-col border-l border-border bg-card/50 overflow-hidden"
-          >
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize detail inspector"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                setResizingDrawer(true);
-              }}
-              className={`absolute inset-y-0 left-0 z-10 w-1 cursor-col-resize transition-colors hover:bg-primary/50 ${
-                resizingDrawer ? "bg-primary/60" : "bg-transparent"
-              }`}
-            />
-            <div className="flex items-center justify-between border-b border-border px-3 py-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="font-mono font-semibold truncate">
-                  P{selectedMsg.partition} @ {selectedMsg.offset}
-                </span>
-                <span className="hidden xl:inline text-[10px] text-muted-foreground">
-                  {t(locale, "keyboardNavHint")}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDiffSlot(0, selectedMsg);
-                    showToast("info", "Set as Diff Left (A)");
-                  }}
-                  className="rounded border border-border px-1.5 py-0.5 hover:bg-muted"
-                >
-                  Diff A
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDiffSlot(1, selectedMsg);
-                    setDiffOpen(true);
-                  }}
-                  className="rounded border border-border px-1.5 py-0.5 hover:bg-muted"
-                >
-                  Diff B
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setReplayOpen(true)}
-                  className="flex items-center gap-1 rounded border border-border px-1.5 py-0.5 hover:bg-muted"
-                >
-                  <Repeat className="h-3 w-3" /> Replay
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(selectedMsg.value ?? "");
-                    showToast("success", "Copied value to clipboard");
-                  }}
-                  title={t(locale, "copyValue")}
-                  className="rounded border border-border p-1 hover:bg-muted"
-                >
-                  <Copy className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedMsg(null)}
-                  title="Close inspector (Esc)"
-                  aria-label="Close detail inspector"
-                  className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
-              {selectedMsg.warning && (
-                <div className="flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-300">
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                  <span>{selectedMsg.warning}</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-1.5 rounded border border-border/60 bg-background/60 p-2 text-[11px]">
-                <div>Timestamp: <span className="font-mono">{selectedMsg.timestampMs} ({selectedMsg.timestampType})</span></div>
-                <div>Sizes: <span className="font-mono">K={selectedMsg.keySize}B · V={selectedMsg.valueSize}B</span></div>
-                <div>Key SerDe: <span className="font-mono">{selectedMsg.keySerde}</span></div>
-                <div>Val SerDe: <span className="font-mono">{selectedMsg.valueSerde}{selectedMsg.valueSchemaId ? ` (#${selectedMsg.valueSchemaId})` : ""}</span></div>
-              </div>
-
-              <div>
-                <div className="text-[11px] font-semibold text-muted-foreground mb-1">Key</div>
-                <pre className="rounded border border-border bg-background p-2 font-mono text-[11px] whitespace-pre-wrap break-all">
-                  {selectedMsg.key ?? "null"}
-                </pre>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] font-semibold text-muted-foreground">Value</span>
-                  {selectedMsg.valueTruncated && (
-                    <button
-                      onClick={() => handleLoadFull(selectedMsg)}
-                      className="rounded bg-primary/20 px-2 py-0.5 text-[10px] font-medium text-primary"
-                    >
-                      Value Truncated — Load Full ({selectedMsg.valueSize} B)
-                    </button>
-                  )}
-                </div>
-                <JsonPayloadViewer
-                  raw={selectedMsg.value}
-                  isJsonHint={selectedMsg.valueFormat === "json"}
-                />
-              </div>
-
-              <div>
-                <div className="text-[11px] font-semibold text-muted-foreground mb-1">
-                  Headers ({selectedMsg.headers.length})
-                </div>
-                {selectedMsg.headers.length === 0 ? (
-                  <div className="text-[11px] text-muted-foreground">No headers</div>
-                ) : (
-                  <div className="space-y-1">
-                    {selectedMsg.headers.map((h, i) => (
-                      <div
-                        key={i}
-                        className="flex items-center justify-between rounded border border-border/50 bg-background px-2 py-1 font-mono text-[11px]"
-                      >
-                        <span className="font-semibold text-primary">{h.key}</span>
-                        <span className="truncate ml-2">
-                          {h.value ?? "null"}{" "}
-                          {h.isBinary && (
-                            <span className="rounded bg-amber-500/20 px-1 text-[9px] text-amber-300">
-                              base64
-                            </span>
-                          )}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
+          <MessageInspector
+            msg={selectedMsg}
+            detailMsg={detailMsg}
+            fullLoading={needsFull && fullQ.isFetching && !fullQ.data}
+            fullError={fullQ.error ? extractErrorMessage(fullQ.error).message : null}
+            onRetryFull={retryFull}
+            locale={locale}
+            width={drawerWidth}
+            resizing={resizingDrawer}
+            onStartResize={startResize}
+            onClose={closeInspector}
+            onDiffA={handleDiffA}
+            onDiffB={handleDiffB}
+            onReplay={openReplay}
+            onCopyValue={handleCopyValue}
+          />
         )}
       </div>
 
@@ -918,7 +926,7 @@ export const MessageBrowserView: React.FC<Props> = ({
         onClose={() => setDiffOpen(false)}
       />
 
-      {replayOpen && selectedMsg && (
+      {replayOpen && detailMsg && (
         <div
           onClick={() => setReplayOpen(false)}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs"
@@ -967,9 +975,9 @@ export const MessageBrowserView: React.FC<Props> = ({
                     const res = await api.replayMessage({
                       targetClusterId: replayTargetCluster,
                       targetTopic: replayTargetTopic,
-                      key: selectedMsg.key ?? null,
-                      value: selectedMsg.value ?? null,
-                      headers: selectedMsg.headers.map((h) => [h.key, h.value ?? null]),
+                      key: detailMsg.key ?? null,
+                      value: detailMsg.value ?? null,
+                      headers: detailMsg.headers.map((h) => [h.key, h.value ?? null]),
                     });
                     showToast(
                       "success",
@@ -991,3 +999,200 @@ export const MessageBrowserView: React.FC<Props> = ({
     </div>
   );
 };
+
+interface MessageInspectorProps {
+  /** Streamed (possibly truncated) message: used for the header and metadata. */
+  msg: KafkaMessageDto;
+  /** Same message with its full value, or null while loading. */
+  detailMsg: KafkaMessageDto | null;
+  fullLoading: boolean;
+  fullError: string | null;
+  onRetryFull: () => void;
+  locale: Locale;
+  width: number;
+  resizing: boolean;
+  onStartResize: () => void;
+  onClose: () => void;
+  onDiffA: (m: KafkaMessageDto) => void;
+  onDiffB: (m: KafkaMessageDto) => void;
+  onReplay: () => void;
+  onCopyValue: (m: KafkaMessageDto) => void;
+}
+
+const MessageInspector = memo(function MessageInspector({
+  msg,
+  detailMsg,
+  fullLoading,
+  fullError,
+  onRetryFull,
+  locale,
+  width,
+  resizing,
+  onStartResize,
+  onClose,
+  onDiffA,
+  onDiffB,
+  onReplay,
+  onCopyValue,
+}: MessageInspectorProps) {
+  const m = detailMsg ?? msg;
+  const actionsDisabled = detailMsg === null;
+  return (
+    <div
+      style={{ width: `${width}px` }}
+      className="relative flex shrink-0 flex-col border-l border-border bg-card/50 overflow-hidden"
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize detail inspector"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          onStartResize();
+        }}
+        className={`absolute inset-y-0 left-0 z-10 w-1 cursor-col-resize transition-colors hover:bg-primary/50 ${
+          resizing ? "bg-primary/60" : "bg-transparent"
+        }`}
+      />
+      <div className="flex items-center justify-between border-b border-border px-3 py-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-mono font-semibold truncate">
+            P{msg.partition} @ {msg.offset}
+          </span>
+          <span className="hidden xl:inline text-[10px] text-muted-foreground">
+            {t(locale, "keyboardNavHint")}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={actionsDisabled}
+            onClick={() => detailMsg && onDiffA(detailMsg)}
+            className="rounded border border-border px-1.5 py-0.5 hover:bg-muted disabled:opacity-40"
+          >
+            Diff A
+          </button>
+          <button
+            type="button"
+            disabled={actionsDisabled}
+            onClick={() => detailMsg && onDiffB(detailMsg)}
+            className="rounded border border-border px-1.5 py-0.5 hover:bg-muted disabled:opacity-40"
+          >
+            Diff B
+          </button>
+          <button
+            type="button"
+            disabled={actionsDisabled}
+            onClick={onReplay}
+            className="flex items-center gap-1 rounded border border-border px-1.5 py-0.5 hover:bg-muted disabled:opacity-40"
+          >
+            <Repeat className="h-3 w-3" /> Replay
+          </button>
+          <button
+            type="button"
+            disabled={actionsDisabled}
+            onClick={() => detailMsg && onCopyValue(detailMsg)}
+            title={t(locale, "copyValue")}
+            className="rounded border border-border p-1 hover:bg-muted disabled:opacity-40"
+          >
+            <Copy className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close inspector (Esc)"
+            aria-label="Close detail inspector"
+            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {m.warning && (
+          <div className="flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-300">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+            <span>{m.warning}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-1.5 rounded border border-border/60 bg-background/60 p-2 text-[11px]">
+          <div>Timestamp: <span className="font-mono">{m.timestampMs} ({m.timestampType})</span></div>
+          <div>Sizes: <span className="font-mono">K={m.keySize}B · V={m.valueSize}B</span></div>
+          <div>Key SerDe: <span className="font-mono">{m.keySerde}</span></div>
+          <div>Val SerDe: <span className="font-mono">{m.valueSerde}{m.valueSchemaId ? ` (#${m.valueSchemaId})` : ""}</span></div>
+        </div>
+
+        <div>
+          <div className="text-[11px] font-semibold text-muted-foreground mb-1">Key</div>
+          <pre className="rounded border border-border bg-background p-2 font-mono text-[11px] whitespace-pre-wrap break-all">
+            {m.key ?? "null"}
+          </pre>
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[11px] font-semibold text-muted-foreground">Value</span>
+          </div>
+          {detailMsg ? (
+            <JsonPayloadViewer raw={detailMsg.value} isJsonHint={detailMsg.valueFormat === "json"} />
+          ) : fullError && !fullLoading ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 rounded border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] text-rose-400">
+                <span>
+                  {t(locale, "loadFullValueFailed")}: {fullError}
+                </span>
+                <button
+                  type="button"
+                  onClick={onRetryFull}
+                  className="shrink-0 rounded border border-border px-1.5 py-0.5 text-foreground hover:bg-muted"
+                >
+                  {t(locale, "retry")}
+                </button>
+              </div>
+              <div className="text-[10px] text-amber-400">
+                {t(locale, "truncatedPreview")} ({msg.valueSize} B)
+              </div>
+              <pre className="max-h-96 overflow-auto rounded border border-border bg-background p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all">
+                {msg.value ?? "null"}
+              </pre>
+            </div>
+          ) : (
+            <div className="rounded border border-border bg-background p-2.5 text-[11px] text-muted-foreground animate-pulse">
+              {t(locale, "loadingFullValue")} ({msg.valueSize} B)…
+            </div>
+          )}
+        </div>
+
+        <div>
+          <div className="text-[11px] font-semibold text-muted-foreground mb-1">
+            Headers ({m.headers.length})
+          </div>
+          {m.headers.length === 0 ? (
+            <div className="text-[11px] text-muted-foreground">No headers</div>
+          ) : (
+            <div className="space-y-1">
+              {m.headers.map((h, i) => (
+                <div
+                  key={i}
+                  className="flex items-center justify-between rounded border border-border/50 bg-background px-2 py-1 font-mono text-[11px]"
+                >
+                  <span className="font-semibold text-primary">{h.key}</span>
+                  <span className="truncate ml-2">
+                    {h.value ?? "null"}{" "}
+                    {h.isBinary && (
+                      <span className="rounded bg-amber-500/20 px-1 text-[9px] text-amber-300">
+                        base64
+                      </span>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});

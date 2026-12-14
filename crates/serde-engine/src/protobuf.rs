@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use prost::Message;
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
 use regex::Regex;
 use tempfile::TempDir;
 
+use crate::cache::{schema_key, SchemaCache};
 use crate::{
     encode_confluent_wire_header, DecodedPayload, PayloadFormat, Result, SerdeError, TargetPart,
 };
@@ -113,6 +115,23 @@ pub fn compile_proto_pool(
     DescriptorPool::decode(encoded.as_slice()).map_err(|e| SerdeError::Protobuf(e.to_string()))
 }
 
+fn proto_pool_cache() -> &'static SchemaCache<Arc<DescriptorPool>> {
+    static CACHE: OnceLock<SchemaCache<Arc<DescriptorPool>>> = OnceLock::new();
+    CACHE.get_or_init(|| SchemaCache::new(256))
+}
+
+/// Like [`compile_proto_pool`], but memoized process-wide by schema id + fingerprint of the
+/// schema text and references, so the TempDir + `protox` compile runs once per schema.
+pub fn cached_proto_pool(
+    schema_id: u32,
+    main_proto: &str,
+    references: &[(String, String)],
+) -> Result<Arc<DescriptorPool>> {
+    let key = schema_key(schema_id, main_proto, references);
+    let build = || compile_proto_pool(main_proto, references).map(Arc::new);
+    proto_pool_cache().get_or_try_insert(key, build)
+}
+
 pub fn decode_confluent_protobuf(
     schema_id: u32,
     raw_proto: &str,
@@ -120,7 +139,7 @@ pub fn decode_confluent_protobuf(
     payload: &[u8],
 ) -> Result<DecodedPayload> {
     let (indexes, msg_bytes) = parse_confluent_protobuf_indexes(payload)?;
-    let pool = compile_proto_pool(raw_proto, references)?;
+    let pool = cached_proto_pool(schema_id, raw_proto, references)?;
     let main_file = pool
         .files()
         .find(|f| f.name() == "__main__.proto")
@@ -147,7 +166,7 @@ pub fn encode_confluent_protobuf(
     message_indexes: &[usize],
     json_payload: &str,
 ) -> Result<Vec<u8>> {
-    let pool = compile_proto_pool(raw_proto, references)?;
+    let pool = cached_proto_pool(schema_id, raw_proto, references)?;
     let main_file = pool
         .files()
         .find(|f| f.name() == "__main__.proto")

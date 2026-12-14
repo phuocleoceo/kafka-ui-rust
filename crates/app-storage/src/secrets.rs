@@ -243,8 +243,13 @@ impl SecretStore for EncryptedFileSecretStore {
 }
 
 /// High-level secret manager that prefers OS Keychain, falls back to explicit session or encrypted vault.
+///
+/// Lookups are memoized per secret ref (including "absent"), so repeated `has`/`get` calls do not
+/// hit the OS keychain. All writes go through this manager and update the memo; switching the
+/// backend clears it.
 pub struct SecretManager {
     inner: RwLock<Box<dyn SecretStore>>,
+    cache: RwLock<HashMap<String, Option<Zeroizing<String>>>>,
 }
 
 impl SecretManager {
@@ -255,25 +260,26 @@ impl SecretManager {
         } else {
             Box::new(SessionSecretStore::default())
         };
-        Self {
-            inner: RwLock::new(store),
-        }
+        Self::with_store(store)
     }
 
     pub fn with_store(store: Box<dyn SecretStore>) -> Self {
         Self {
             inner: RwLock::new(store),
+            cache: RwLock::new(HashMap::new()),
         }
     }
 
     pub fn switch_to_encrypted_vault(&self, path: PathBuf, master_password: String) -> Result<()> {
         let vault = EncryptedFileSecretStore::open_or_create(path, master_password)?;
         *self.inner.write() = Box::new(vault);
+        self.cache.write().clear();
         Ok(())
     }
 
     pub fn switch_to_session_memory(&self) {
         *self.inner.write() = Box::new(SessionSecretStore::default());
+        self.cache.write().clear();
     }
 
     pub fn backend_kind(&self) -> SecretBackendKind {
@@ -281,19 +287,40 @@ impl SecretManager {
     }
 
     pub fn get(&self, key: &str) -> Result<Option<Zeroizing<String>>> {
-        self.inner.read().get_secret(key)
+        if let Some(hit) = self.cache.read().get(key) {
+            return Ok(hit.clone());
+        }
+        // Fill under the write lock so a concurrent `set`/`delete` cannot be overwritten by a
+        // stale read. Lock order is always cache -> inner.
+        let mut cache = self.cache.write();
+        if let Some(hit) = cache.get(key) {
+            return Ok(hit.clone());
+        }
+        let value = self.inner.read().get_secret(key)?;
+        cache.insert(key.to_string(), value.clone());
+        Ok(value)
     }
 
     pub fn set(&self, key: &str, value: &str) -> Result<()> {
-        self.inner.read().set_secret(key, value)
+        let mut cache = self.cache.write();
+        let res = self.inner.read().set_secret(key, value);
+        if res.is_ok() {
+            cache.insert(key.to_string(), Some(Zeroizing::new(value.to_string())));
+        } else {
+            cache.remove(key);
+        }
+        res
     }
 
     pub fn delete(&self, key: &str) -> Result<()> {
-        self.inner.read().delete_secret(key)
+        let mut cache = self.cache.write();
+        let res = self.inner.read().delete_secret(key);
+        cache.remove(key);
+        res
     }
 
     pub fn has(&self, key: &str) -> Result<bool> {
-        self.inner.read().has_secret(key)
+        Ok(self.get(key)?.is_some())
     }
 
     pub fn make_secret_ref(cluster_id: &str, field: &str) -> String {
@@ -338,5 +365,19 @@ mod tests {
         // Wrong password fails
         let wrong = EncryptedFileSecretStore::open_or_create(vault_path, "wrong-pw".into());
         assert!(wrong.is_err());
+    }
+
+    #[test]
+    fn manager_memoizes_lookups_and_tracks_writes() {
+        let mgr = SecretManager::with_store(Box::<SessionSecretStore>::default());
+        assert!(!mgr.has("c1:sasl").unwrap());
+        mgr.set("c1:sasl", "pw").unwrap();
+        assert!(mgr.has("c1:sasl").unwrap());
+        assert_eq!(mgr.get("c1:sasl").unwrap().unwrap().as_str(), "pw");
+        mgr.delete("c1:sasl").unwrap();
+        assert!(mgr.get("c1:sasl").unwrap().is_none());
+        mgr.set("c1:sasl", "pw2").unwrap();
+        mgr.switch_to_session_memory();
+        assert!(!mgr.has("c1:sasl").unwrap());
     }
 }

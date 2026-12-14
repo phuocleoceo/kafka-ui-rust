@@ -1,16 +1,46 @@
-import React, { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { RefreshCw, RotateCcw, Trash2, Users } from "lucide-react";
 import {
   api,
   extractErrorMessage,
   type ClusterProfileView,
+  type ConsumerGroupLag,
   type ResetOffsetsResult,
 } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
 import { useEscapeKey } from "@/hooks/useModalDismiss";
 import { ConfirmDangerDialog } from "@/components/layout/ConfirmDangerDialog";
 import { SkeletonBlock } from "@/components/ui/Skeleton";
+
+/** Groups rendered per page (and lag-fetched per call; backend max is 200). */
+const PAGE_SIZE = 100;
+/** Offsets / members rows rendered before a "show more" control. */
+const DETAIL_ROWS_STEP = 200;
+
+/** Formats a 64-bit integer string with grouping, without going through Number (no precision loss). */
+function formatBigIntString(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "—";
+  try {
+    return BigInt(value).toLocaleString();
+  } catch {
+    return value;
+  }
+}
+
+/** Lag bucket for colouring; BigInt comparison keeps huge values exact. */
+function lagColorClass(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "text-muted-foreground";
+  let n: bigint;
+  try {
+    n = BigInt(value);
+  } catch {
+    return "text-muted-foreground";
+  }
+  if (n > 100000n) return "text-rose-400 font-bold";
+  if (n > 1000n) return "text-amber-400 font-semibold";
+  return "text-emerald-400";
+}
 
 interface Props {
   clusterView: ClusterProfileView;
@@ -45,10 +75,21 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
 
   useEscapeKey(resetOpen, () => setResetOpen(false));
 
+  // The backend caches the group list briefly; the Refresh button bypasses it via this flag.
+  const forceRefreshRef = useRef(false);
   const groupsQ = useQuery({
     queryKey: ["consumer-groups", cluster.id],
-    queryFn: () => api.listConsumerGroups(cluster.id),
+    queryFn: () => {
+      const forceRefresh = forceRefreshRef.current;
+      forceRefreshRef.current = false;
+      return api.listConsumerGroups(cluster.id, forceRefresh);
+    },
+    placeholderData: keepPreviousData,
   });
+  const hardRefresh = () => {
+    forceRefreshRef.current = true;
+    void groupsQ.refetch();
+  };
 
   const detailQ = useQuery({
     queryKey: ["consumer-group-detail", cluster.id, selectedGroup],
@@ -56,9 +97,44 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
     enabled: Boolean(selectedGroup),
   });
 
-  const filtered = (groupsQ.data ?? []).filter((g) =>
-    g.groupId.toLowerCase().includes(search.toLowerCase())
+  const deferredSearch = useDeferredValue(search);
+  const filtered = useMemo(() => {
+    const q = deferredSearch.trim().toLowerCase();
+    const all = groupsQ.data ?? [];
+    return q ? all.filter((g) => g.groupId.toLowerCase().includes(q)) : all;
+  }, [groupsQ.data, deferredSearch]);
+
+  const [page, setPage] = useState(0);
+  useEffect(() => {
+    setPage(0);
+  }, [deferredSearch, cluster.id]);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount - 1);
+  const pageGroups = useMemo(
+    () => filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE),
+    [filtered, safePage]
   );
+  const pageGroupIds = useMemo(() => pageGroups.map((g) => g.groupId), [pageGroups]);
+
+  // Members / topics / lag only for the visible page: describing every group is expensive.
+  const lagQ = useQuery({
+    queryKey: ["consumer-groups-lag", cluster.id, pageGroupIds],
+    queryFn: () => api.consumerGroupsLag(cluster.id, pageGroupIds),
+    enabled: pageGroupIds.length > 0,
+    placeholderData: keepPreviousData,
+  });
+  const lagById = useMemo(() => {
+    const map = new Map<string, ConsumerGroupLag>();
+    for (const l of lagQ.data ?? []) map.set(l.groupId, l);
+    return map;
+  }, [lagQ.data]);
+
+  const [offsetsLimit, setOffsetsLimit] = useState(DETAIL_ROWS_STEP);
+  const [membersLimit, setMembersLimit] = useState(DETAIL_ROWS_STEP);
+  useEffect(() => {
+    setOffsetsLimit(DETAIL_ROWS_STEP);
+    setMembersLimit(DETAIL_ROWS_STEP);
+  }, [selectedGroup]);
 
   const runReset = async (dryRun: boolean) => {
     if (!selectedGroup || !resetTopic.trim()) return;
@@ -98,7 +174,9 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
             className="flex-1 rounded border border-border bg-background px-2.5 py-1 outline-none focus:border-primary"
           />
           <button
-            onClick={() => groupsQ.refetch()}
+            onClick={hardRefresh}
+            title="Refresh"
+            aria-label="Refresh consumer groups"
             className="rounded border border-border p-1.5 hover:bg-muted"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${groupsQ.isFetching ? "animate-spin" : ""}`} />
@@ -106,7 +184,9 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-border/50">
-          {filtered.map((g) => (
+          {pageGroups.map((g) => {
+            const lag = lagById.get(g.groupId);
+            return (
             <div
               key={g.groupId}
               onClick={() => setSelectedGroup(g.groupId)}
@@ -124,17 +204,61 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
                   {g.state}
                 </span>
               </div>
-              <div className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground">
-                <span>
-                  {g.protocolType} · {g.membersCount} members
+              <div className="mt-1 grid grid-cols-3 gap-2 text-[11px] text-muted-foreground">
+                <span title="Members">
+                  Members:{" "}
+                  <span className="font-mono text-foreground/80">
+                    {lag ? (lag.membersCount ?? "—") : "—"}
+                  </span>
+                </span>
+                <span title="Topics">
+                  Topics:{" "}
+                  <span className="font-mono text-foreground/80">{lag ? lag.topicsCount : "—"}</span>
+                </span>
+                <span title="Total lag">
+                  Lag:{" "}
+                  <span className={`font-mono ${lag ? lagColorClass(lag.totalLag) : ""}`}>
+                    {lag ? formatBigIntString(lag.totalLag) : "—"}
+                  </span>
                 </span>
               </div>
             </div>
-          ))}
-          {filtered.length === 0 && (
+            );
+          })}
+          {filtered.length === 0 && !groupsQ.isLoading && (
             <div className="p-6 text-center text-muted-foreground">No consumer groups found.</div>
           )}
         </div>
+        {filtered.length > PAGE_SIZE && (
+          <div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2 text-muted-foreground">
+            <span className="font-mono">
+              {(safePage * PAGE_SIZE + 1).toLocaleString()}–
+              {Math.min((safePage + 1) * PAGE_SIZE, filtered.length).toLocaleString()} /{" "}
+              {filtered.length.toLocaleString()}
+            </span>
+            <button
+              type="button"
+              disabled={safePage === 0}
+              onClick={() => setPage(safePage - 1)}
+              aria-label="Previous page"
+              className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+            >
+              ‹
+            </button>
+            <span className="font-mono">
+              {safePage + 1} / {pageCount}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= pageCount - 1}
+              onClick={() => setPage(safePage + 1)}
+              aria-label="Next page"
+              className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+            >
+              ›
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Right detail */}
@@ -164,7 +288,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
                     {detailQ.data.summary.state}
                   </span>
                   <span>Protocol: {detailQ.data.summary.protocolType}</span>
-                  <span>Total Lag: <strong className="text-foreground">{Number(detailQ.data.summary.totalLag).toLocaleString()}</strong></span>
+                  <span>Total Lag: <strong className="text-foreground">{formatBigIntString(detailQ.data.summary.totalLag)}</strong></span>
                 </div>
               </div>
               <div className="flex gap-2">
@@ -203,16 +327,8 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/50 font-mono">
-                  {detailQ.data.offsets.map((o) => {
-                    const lagNum = o.lag !== null && o.lag !== undefined ? Number(o.lag) : null;
-                    const lagColor =
-                      lagNum === null
-                        ? "text-muted-foreground"
-                        : lagNum > 100000
-                        ? "text-rose-400 font-bold"
-                        : lagNum > 1000
-                        ? "text-amber-400 font-semibold"
-                        : "text-emerald-400";
+                  {detailQ.data.offsets.slice(0, offsetsLimit).map((o) => {
+                    const lagColor = lagColorClass(o.lag);
                     return (
                       <tr key={`${o.topic}-${o.partition}`}>
                         <td className="py-1.5 pr-4">{o.topic}</td>
@@ -220,7 +336,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
                         <td className="py-1.5 pr-4">{o.currentOffset ?? "—"}</td>
                         <td className="py-1.5 pr-4">{o.endOffset}</td>
                         <td className={`py-1.5 ${lagColor}`}>
-                          {lagNum === null ? "—" : lagNum.toLocaleString()}
+                          {formatBigIntString(o.lag)}
                         </td>
                       </tr>
                     );
@@ -234,12 +350,22 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
                   )}
                 </tbody>
               </table>
+              {detailQ.data.offsets.length > offsetsLimit && (
+                <button
+                  type="button"
+                  onClick={() => setOffsetsLimit((n) => n + DETAIL_ROWS_STEP)}
+                  className="mt-2 rounded border border-border px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  Show more ({offsetsLimit.toLocaleString()} /{" "}
+                  {detailQ.data.offsets.length.toLocaleString()})
+                </button>
+              )}
             </div>
 
             <div>
               <h3 className="font-semibold mb-2">Active Members ({detailQ.data.members.length})</h3>
               <div className="space-y-1.5">
-                {detailQ.data.members.map((m) => (
+                {detailQ.data.members.slice(0, membersLimit).map((m) => (
                   <div
                     key={m.memberId}
                     className="rounded border border-border bg-card p-2.5 font-mono text-[11px]"
@@ -251,6 +377,16 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
                   </div>
                 ))}
               </div>
+              {detailQ.data.members.length > membersLimit && (
+                <button
+                  type="button"
+                  onClick={() => setMembersLimit((n) => n + DETAIL_ROWS_STEP)}
+                  className="mt-2 rounded border border-border px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  Show more ({membersLimit.toLocaleString()} /{" "}
+                  {detailQ.data.members.length.toLocaleString()})
+                </button>
+              )}
             </div>
           </div>
         ) : null}
@@ -376,7 +512,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
             await api.deleteConsumerGroup(cluster.id, deleteTarget);
             showToast("success", `Deleted consumer group '${deleteTarget}'`);
             setSelectedGroup(null);
-            groupsQ.refetch();
+            hardRefresh();
           } catch (e) {
             showToast("error", "Delete failed", extractErrorMessage(e).message);
           } finally {

@@ -1,12 +1,26 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use kafka_wire::ops::KafkaWireClient;
+use kafka_wire::{CommittedOffset, GroupMemberInfo, GroupOffsetsSnapshot};
+use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::{Offset, TopicPartitionList};
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinSet;
 
+use crate::blocking::run_blocking;
 use crate::cluster::{build_rdkafka_config, ClusterHandle, WritableCluster};
 use crate::error::{KafkaUiError, Result};
 use crate::ssh_tunnel::BrokerRewriteContext;
+
+/// How long the consumer group list is reused (the UI refresh button bypasses it).
+const GROUPS_CACHE_TTL: Duration = Duration::from_secs(15);
+/// Upper bound of groups enriched by one `consumer_groups_lag` call (one visible page).
+const LAG_MAX_GROUPS: usize = 200;
+/// Groups whose committed offsets are fetched concurrently.
+const LAG_CONCURRENCY: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +33,17 @@ pub struct ConsumerGroupSummary {
     pub topics_count: usize,
     pub total_lag: String,
     pub coordinator_id: Option<i32>,
+}
+
+/// Lag enrichment for one row of the (cheap) group list.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsumerGroupLag {
+    pub group_id: String,
+    pub members_count: Option<usize>,
+    pub topics_count: usize,
+    /// `None` if unknown (no committed offsets, or end offsets unavailable).
+    pub total_lag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,153 +155,465 @@ pub fn compute_lag(committed: Option<i64>, end: i64) -> Option<i64> {
     committed.map(|c| (end - c).max(0))
 }
 
-/// List all Consumer Groups (including classic, KIP-848 consumer, and KIP-932 share groups).
-pub async fn list_consumer_groups(handle: &ClusterHandle) -> Result<Vec<ConsumerGroupSummary>> {
-    let timeout = handle.timeout();
-    let list = handle
-        .metadata_consumer()
-        .fetch_group_list(None, timeout)
-        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
-
-    let mut groups = Vec::new();
-    for g in list.groups() {
-        let group_id = g.name().to_string();
-        let state = normalize_group_state(g.state());
-        let protocol_type = if g.protocol_type().is_empty() {
-            "classic".to_string()
-        } else {
-            g.protocol_type().to_string()
-        };
-
-        groups.push(ConsumerGroupSummary {
-            group_id,
-            state,
-            protocol_type,
-            members_count: g.members().len(),
-            topics_count: 0,
-            total_lag: "0".to_string(),
-            coordinator_id: None,
-        });
-    }
-
-    groups.sort_by(|a, b| a.group_id.cmp(&b.group_id));
-    Ok(groups)
-}
-
-/// Describe a single Consumer Group with members, committed offsets, end offsets, and lag.
-pub async fn describe_consumer_group(
-    handle: &ClusterHandle,
-    group_id: &str,
-) -> Result<ConsumerGroupDetails> {
-    let timeout = handle.timeout();
-    let list = handle
-        .metadata_consumer()
-        .fetch_group_list(Some(group_id), timeout)
-        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
-
-    let group_info = list
-        .groups()
-        .iter()
-        .find(|g| g.name() == group_id)
-        .ok_or_else(|| KafkaUiError::Kafka(format!("Consumer group '{group_id}' not found")))?;
-
-    let state = normalize_group_state(group_info.state());
-    let protocol_type = if group_info.protocol_type().is_empty() {
+fn protocol_label(raw: &str) -> String {
+    if raw.is_empty() {
         "classic".to_string()
     } else {
-        group_info.protocol_type().to_string()
-    };
-
-    let members: Vec<ConsumerGroupMemberDto> = group_info
-        .members()
-        .iter()
-        .map(|m| ConsumerGroupMemberDto {
-            member_id: m.id().to_string(),
-            client_id: m.client_id().to_string(),
-            client_host: m.client_host().to_string(),
-            assigned_partitions: Vec::new(),
-        })
-        .collect();
-
-    // Fetch committed offsets using a dedicated read-only group inspector consumer
-    // (never subscribes or commits). 1 Metadata request to know which partitions exist;
-    // committed offsets then come back in ONE OffsetFetch.
-    let md = handle
-        .metadata_consumer()
-        .fetch_metadata(None, timeout)
-        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
-
-    let mut query_tpl = TopicPartitionList::new();
-    for t in md.topics() {
-        if crate::admin::is_internal_topic(t.name()) {
-            continue;
-        }
-        for p in t.partitions() {
-            query_tpl.add_partition(t.name(), p.id());
-        }
+        raw.to_string()
     }
+}
 
-    let mut offsets = Vec::new();
-    let mut topics_seen = HashSet::new();
-    let mut total_lag: i64 = 0;
-
-    if query_tpl.count() > 0 {
-        let mut cfg = build_rdkafka_config(&handle.profile, handle.secrets(), "cg-inspect")?;
-        cfg.set("group.id", group_id);
-        cfg.set("enable.auto.commit", "false");
-        cfg.set("enable.auto.offset.store", "false");
-        if let Ok(inspector) = cfg
-            .create_with_context::<_, BaseConsumer<BrokerRewriteContext>>(handle.rewrite_context())
-        {
-            if let Ok(committed_tpl) = inspector.committed_offsets(query_tpl, timeout) {
-                let committed: Vec<(String, i32, i64)> = committed_tpl
-                    .elements()
-                    .into_iter()
-                    .filter_map(|e| match e.offset() {
-                        Offset::Offset(o) => Some((e.topic().to_string(), e.partition(), o)),
-                        _ => None,
-                    })
-                    .collect();
-
-                // End offsets ONLY for partitions this group has committed to, in one batched
-                // ListOffsets per leader broker (was: 2 round-trips per partition of the
-                // whole cluster, done sequentially).
-                let committed_parts: Vec<(&str, i32)> = committed
-                    .iter()
-                    .map(|(t, p, _)| (t.as_str(), *p))
-                    .collect();
-                let end_offsets = crate::admin::fetch_end_offsets_batch(handle, &committed_parts);
-
-                for (topic, part, committed) in committed {
-                    topics_seen.insert(topic.clone());
-                    let end = end_offsets
-                        .get(&(topic.clone(), part))
-                        .copied()
-                        .unwrap_or(committed);
-                    let lag = compute_lag(Some(committed), end);
-                    if let Some(l) = lag {
-                        total_lag = total_lag.saturating_add(l);
-                    }
-                    offsets.push(ConsumerGroupPartitionOffset {
-                        topic,
-                        partition: part,
-                        current_offset: Some(committed.to_string()),
-                        end_offset: end.to_string(),
-                        lag: lag.map(|l| l.to_string()),
-                        consumer_id: None,
-                        client_id: None,
-                        host: None,
-                    });
-                }
+/// List all Consumer Groups (including classic, KIP-848 consumer, and KIP-932 share groups).
+///
+/// Cheap: one ListGroups per broker (concurrently, via kafka-wire), no DescribeGroups and no
+/// offsets. Members / topics / lag of the visible rows come from [`consumer_groups_lag`].
+/// Falls back to librdkafka's `fetch_group_list` (ListGroups + DescribeGroups of every group)
+/// if the wire client cannot be used. Cached on the handle for `GROUPS_CACHE_TTL`.
+pub async fn list_consumer_groups(
+    handle: &ClusterHandle,
+    force_refresh: bool,
+) -> Result<Vec<ConsumerGroupSummary>> {
+    if !force_refresh {
+        let cached = handle.groups_cache.read().clone();
+        if let Some((at, list)) = cached {
+            if at.elapsed() < GROUPS_CACHE_TTL {
+                return Ok(list.as_ref().clone());
             }
         }
     }
 
-    offsets.sort_by(|a, b| {
-        a.topic
-            .cmp(&b.topic)
-            .then_with(|| a.partition.cmp(&b.partition))
-    });
+    let mut groups = match list_groups_wire(handle).await {
+        Ok(groups) => groups,
+        Err(e) => {
+            tracing::debug!(error = %e, "Wire ListGroups failed; falling back to librdkafka");
+            list_groups_rdkafka(handle)?
+        }
+    };
+    groups.sort_by(|a, b| a.group_id.cmp(&b.group_id));
+
+    let list = Arc::new(groups);
+    *handle.groups_cache.write() = Some((Instant::now(), Arc::clone(&list)));
+    Ok(list.as_ref().clone())
+}
+
+async fn list_groups_wire(handle: &ClusterHandle) -> Result<Vec<ConsumerGroupSummary>> {
+    let wire = handle.wire_client()?;
+    let listed = wire.list_groups().await?;
+    Ok(listed
+        .into_iter()
+        .map(|g| ConsumerGroupSummary {
+            group_id: g.group_id,
+            state: normalize_group_state(&g.state),
+            protocol_type: protocol_label(&g.protocol_type),
+            // Not part of ListGroups: filled per visible page by `consumer_groups_lag`.
+            members_count: 0,
+            topics_count: 0,
+            total_lag: "0".to_string(),
+            coordinator_id: Some(g.coordinator_id),
+        })
+        .collect())
+}
+
+fn list_groups_rdkafka(handle: &ClusterHandle) -> Result<Vec<ConsumerGroupSummary>> {
+    let timeout = handle.timeout();
+    let consumer = handle.metadata_consumer();
+    let list = run_blocking(|| consumer.fetch_group_list(None, timeout))
+        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+
+    Ok(list
+        .groups()
+        .iter()
+        .map(|g| ConsumerGroupSummary {
+            group_id: g.name().to_string(),
+            state: normalize_group_state(g.state()),
+            protocol_type: protocol_label(g.protocol_type()),
+            members_count: g.members().len(),
+            topics_count: 0,
+            total_lag: "0".to_string(),
+            coordinator_id: None,
+        })
+        .collect())
+}
+
+/// Members / topics / total lag for the given groups (one visible page, capped at
+/// `LAG_MAX_GROUPS`), in request order.
+///
+/// Committed offsets come from one OffsetFetch(all partitions) per group on its coordinator
+/// (`LAG_CONCURRENCY` groups at a time), then ONE batched ListOffsets over the union of their
+/// committed partitions.
+pub async fn consumer_groups_lag(
+    handle: &ClusterHandle,
+    group_ids: &[String],
+) -> Result<Vec<ConsumerGroupLag>> {
+    let mut ids: Vec<String> = Vec::new();
+    for gid in group_ids {
+        if ids.len() >= LAG_MAX_GROUPS {
+            break;
+        }
+        if !gid.is_empty() && !ids.contains(gid) {
+            ids.push(gid.clone());
+        }
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // group -> (members, committed offsets)
+    let mut per_group: HashMap<String, (Option<usize>, Vec<CommittedOffset>)> = HashMap::new();
+    let mut fallback: Vec<String> = Vec::new();
+    match handle.wire_client() {
+        Ok(wire) => {
+            for (gid, res) in wire_group_snapshots(&wire, &ids).await {
+                match res {
+                    Ok(snap) => {
+                        let members = snap.description.map(|d| d.members.len());
+                        per_group.insert(gid, (members, snap.offsets));
+                    }
+                    Err(e) => {
+                        tracing::debug!(group_id = %gid, error = %e, "Wire OffsetFetch failed");
+                        fallback.push(gid);
+                    }
+                }
+            }
+        }
+        Err(_) => fallback.clone_from(&ids),
+    }
+    if !fallback.is_empty() {
+        for (gid, offsets) in committed_offsets_fallback(handle, &fallback).await {
+            per_group.insert(gid, (None, offsets));
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let union: Vec<(&str, i32)> = per_group
+        .values()
+        .flat_map(|(_, offsets)| offsets.iter())
+        .map(|o| (o.topic.as_str(), o.partition))
+        .filter(|key| seen.insert(*key))
+        .collect();
+    let end_offsets = crate::admin::fetch_end_offsets_batch(handle, &union);
+
+    Ok(ids
+        .into_iter()
+        .map(|gid| {
+            let Some((members_count, offsets)) = per_group.get(&gid) else {
+                return ConsumerGroupLag {
+                    group_id: gid,
+                    members_count: None,
+                    topics_count: 0,
+                    total_lag: None,
+                };
+            };
+            let topics: HashSet<&str> = offsets.iter().map(|o| o.topic.as_str()).collect();
+            let mut known = false;
+            let mut total: i64 = 0;
+            for o in offsets {
+                if let Some(&end) = end_offsets.get(&(o.topic.clone(), o.partition)) {
+                    known = true;
+                    total = total.saturating_add(compute_lag(Some(o.offset), end).unwrap_or(0));
+                }
+            }
+            ConsumerGroupLag {
+                group_id: gid,
+                members_count: *members_count,
+                topics_count: topics.len(),
+                total_lag: known.then(|| total.to_string()),
+            }
+        })
+        .collect())
+}
+
+/// `group_snapshot` (FindCoordinator + OffsetFetch + DescribeGroups) for many groups,
+/// `LAG_CONCURRENCY` at a time, each bounded by the cluster timeout.
+async fn wire_group_snapshots(
+    wire: &KafkaWireClient,
+    ids: &[String],
+) -> Vec<(String, kafka_wire::Result<GroupOffsetsSnapshot>)> {
+    let deadline = Duration::from_millis(wire.config().timeout_ms.max(1000));
+    let mut out = Vec::with_capacity(ids.len());
+    let mut set = JoinSet::new();
+    for gid in ids {
+        if set.len() >= LAG_CONCURRENCY {
+            if let Some(Ok(item)) = set.join_next().await {
+                out.push(item);
+            }
+        }
+        let wire = wire.clone();
+        let gid = gid.clone();
+        set.spawn(async move {
+            let res = tokio::time::timeout(deadline, wire.group_snapshot(&gid, true, false))
+                .await
+                .unwrap_or(Err(kafka_wire::WireError::Timeout));
+            (gid, res)
+        });
+    }
+    while let Some(joined) = set.join_next().await {
+        if let Ok(item) = joined {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// All partitions of non-`__` topics (the rdkafka path needs explicit partitions; topics like
+/// `connect-*` or `*.internal` are legitimately consumed, so only broker-internal ones are
+/// skipped).
+async fn fallback_query_partitions(handle: &ClusterHandle) -> Result<Vec<(String, i32)>> {
+    let md = handle.cluster_metadata(false).await?;
+    Ok(md
+        .topics
+        .iter()
+        .filter(|t| !t.name.starts_with("__"))
+        .flat_map(|t| t.partitions.iter().map(move |p| (t.name.clone(), p.id)))
+        .collect())
+}
+
+/// Committed offsets of one group through a short-lived librdkafka consumer (never subscribes
+/// or commits). Blocking: call from `spawn_blocking` or inside `run_blocking`.
+fn inspect_committed_offsets(
+    mut cfg: ClientConfig,
+    ctx: BrokerRewriteContext,
+    group_id: &str,
+    partitions: &[(String, i32)],
+    timeout: Duration,
+) -> Result<Vec<CommittedOffset>> {
+    if partitions.is_empty() {
+        return Ok(Vec::new());
+    }
+    cfg.set("group.id", group_id);
+    cfg.set("enable.auto.commit", "false");
+    cfg.set("enable.auto.offset.store", "false");
+    let inspector: BaseConsumer<BrokerRewriteContext> = cfg
+        .create_with_context(ctx)
+        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+    let mut tpl = TopicPartitionList::with_capacity(partitions.len());
+    for (topic, partition) in partitions {
+        tpl.add_partition(topic, *partition);
+    }
+    let committed = inspector
+        .committed_offsets(tpl, timeout)
+        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+    Ok(committed
+        .elements()
+        .into_iter()
+        .filter_map(|e| match e.offset() {
+            Offset::Offset(o) if o >= 0 => Some(CommittedOffset {
+                topic: e.topic().to_string(),
+                partition: e.partition(),
+                offset: o,
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+/// rdkafka fallback for [`consumer_groups_lag`]: one inspector consumer per group on the
+/// blocking pool, `LAG_CONCURRENCY` at a time. Groups that fail are simply absent.
+async fn committed_offsets_fallback(
+    handle: &ClusterHandle,
+    groups: &[String],
+) -> Vec<(String, Vec<CommittedOffset>)> {
+    let partitions = match fallback_query_partitions(handle).await {
+        Ok(p) => Arc::new(p),
+        Err(e) => {
+            tracing::warn!(error = %e, "Metadata for committed-offset fallback failed");
+            return Vec::new();
+        }
+    };
+    let base_cfg = match run_blocking(|| {
+        build_rdkafka_config(&handle.profile, handle.secrets(), "cg-inspect")
+    }) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            tracing::warn!(error = %e, "Building inspector config failed");
+            return Vec::new();
+        }
+    };
+    let ctx = handle.rewrite_context();
+    let timeout = handle.timeout();
+
+    let mut out = Vec::with_capacity(groups.len());
+    let mut set = JoinSet::new();
+    for gid in groups {
+        if set.len() >= LAG_CONCURRENCY {
+            if let Some(Ok(Some(item))) = set.join_next().await {
+                out.push(item);
+            }
+        }
+        let cfg = base_cfg.clone();
+        let ctx = ctx.clone();
+        let partitions = Arc::clone(&partitions);
+        let gid = gid.clone();
+        set.spawn_blocking(move || {
+            inspect_committed_offsets(cfg, ctx, &gid, &partitions, timeout)
+                .ok()
+                .map(|offsets| (gid, offsets))
+        });
+    }
+    while let Some(joined) = set.join_next().await {
+        if let Ok(Some(item)) = joined {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Group state / members / committed offsets through librdkafka (used when kafka-wire cannot
+/// reach the coordinator, e.g. unsupported SASL mechanism).
+async fn describe_group_fallback(
+    handle: &ClusterHandle,
+    group_id: &str,
+) -> Result<(String, String, Vec<GroupMemberInfo>, Vec<CommittedOffset>)> {
+    let timeout = handle.timeout();
+    let consumer = handle.metadata_consumer();
+    let (state, protocol_type, members) = run_blocking(|| {
+        let list = consumer
+            .fetch_group_list(Some(group_id), timeout)
+            .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+        let g = list
+            .groups()
+            .iter()
+            .find(|g| g.name() == group_id)
+            .ok_or_else(|| KafkaUiError::Kafka(format!("Consumer group '{group_id}' not found")))?;
+        let members: Vec<GroupMemberInfo> = g
+            .members()
+            .iter()
+            .map(|m| GroupMemberInfo {
+                member_id: m.id().to_string(),
+                client_id: m.client_id().to_string(),
+                client_host: m.client_host().to_string(),
+                assignments: Vec::new(),
+            })
+            .collect();
+        Ok::<_, KafkaUiError>((
+            normalize_group_state(g.state()),
+            protocol_label(g.protocol_type()),
+            members,
+        ))
+    })?;
+
+    let partitions = fallback_query_partitions(handle).await?;
+    let committed = if partitions.is_empty() {
+        Vec::new()
+    } else {
+        let ctx = handle.rewrite_context();
+        run_blocking(|| {
+            let cfg = build_rdkafka_config(&handle.profile, handle.secrets(), "cg-inspect")?;
+            inspect_committed_offsets(cfg, ctx, group_id, &partitions, timeout)
+        })
+        .unwrap_or_else(|e| {
+            tracing::warn!(group_id, error = %e, "Fetching committed offsets failed");
+            Vec::new()
+        })
+    };
+    Ok((state, protocol_type, members, committed))
+}
+
+/// Describe a single Consumer Group with members, committed offsets, end offsets, and lag.
+///
+/// Fast path (kafka-wire, pooled connections): FindCoordinator, then OffsetFetch with
+/// `topics = null` (only the partitions the group actually committed) and DescribeGroups on
+/// the coordinator. Falls back to librdkafka on any wire error.
+pub async fn describe_consumer_group(
+    handle: &ClusterHandle,
+    group_id: &str,
+) -> Result<ConsumerGroupDetails> {
+    let snapshot = match handle.wire_client() {
+        Ok(wire) => match wire.group_snapshot(group_id, true, true).await {
+            Ok(snap) => Some(snap),
+            Err(e) => {
+                tracing::debug!(group_id, error = %e, "Wire describe failed; using librdkafka");
+                None
+            }
+        },
+        Err(_) => None,
+    };
+
+    let (state, protocol_type, raw_members, committed, coordinator_id) = match snapshot {
+        Some(GroupOffsetsSnapshot {
+            description: Some(desc),
+            offsets,
+            coordinator_id,
+            ..
+        }) => (
+            normalize_group_state(&desc.state),
+            protocol_label(&desc.protocol_type),
+            desc.members,
+            offsets,
+            Some(coordinator_id),
+        ),
+        _ => {
+            let (state, protocol_type, members, offsets) =
+                describe_group_fallback(handle, group_id).await?;
+            (state, protocol_type, members, offsets, None)
+        }
+    };
+
+    // (topic, partition) -> index of the member it is assigned to
+    let mut assigned: HashMap<(String, i32), usize> = HashMap::new();
+    for (idx, m) in raw_members.iter().enumerate() {
+        for (topic, parts) in &m.assignments {
+            for &p in parts {
+                assigned.insert((topic.clone(), p), idx);
+            }
+        }
+    }
+    let committed_map: HashMap<(String, i32), i64> = committed
+        .into_iter()
+        .map(|c| ((c.topic, c.partition), c.offset))
+        .collect();
+
+    // Rows: committed partitions + assigned partitions without a commit yet.
+    let mut keys: Vec<(String, i32)> = committed_map
+        .keys()
+        .chain(assigned.keys())
+        .cloned()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    keys.sort();
+
+    // End offsets ONLY for these partitions, in one batched ListOffsets per leader broker.
+    let key_refs: Vec<(&str, i32)> = keys.iter().map(|(t, p)| (t.as_str(), *p)).collect();
+    let end_offsets = crate::admin::fetch_end_offsets_batch(handle, &key_refs);
+
+    let mut offsets = Vec::with_capacity(keys.len());
+    let mut topics_seen = HashSet::new();
+    let mut total_lag: i64 = 0;
+    for key in &keys {
+        let current = committed_map.get(key).copied();
+        let end = end_offsets.get(key).copied().or(current).unwrap_or(0);
+        let lag = compute_lag(current, end);
+        if let Some(l) = lag {
+            total_lag = total_lag.saturating_add(l);
+        }
+        topics_seen.insert(key.0.clone());
+        let member = assigned.get(key).and_then(|&idx| raw_members.get(idx));
+        offsets.push(ConsumerGroupPartitionOffset {
+            topic: key.0.clone(),
+            partition: key.1,
+            current_offset: current.map(|c| c.to_string()),
+            end_offset: end.to_string(),
+            lag: lag.map(|l| l.to_string()),
+            consumer_id: member.map(|m| m.member_id.clone()),
+            client_id: member.map(|m| m.client_id.clone()),
+            host: member.map(|m| m.client_host.clone()),
+        });
+    }
+
+    let members: Vec<ConsumerGroupMemberDto> = raw_members
+        .into_iter()
+        .map(|m| ConsumerGroupMemberDto {
+            member_id: m.member_id,
+            client_id: m.client_id,
+            client_host: m.client_host,
+            assigned_partitions: m
+                .assignments
+                .iter()
+                .flat_map(|(t, parts)| parts.iter().map(move |p| format!("{t}-{p}")))
+                .collect(),
+        })
+        .collect();
 
     let summary = ConsumerGroupSummary {
         group_id: group_id.to_string(),
@@ -285,7 +622,7 @@ pub async fn describe_consumer_group(
         members_count: members.len(),
         topics_count: topics_seen.len(),
         total_lag: total_lag.to_string(),
-        coordinator_id: None,
+        coordinator_id,
     };
 
     Ok(ConsumerGroupDetails {
@@ -350,10 +687,9 @@ pub async fn reset_consumer_group_offsets(
         for &p in &target_partitions {
             let _ = tpl.add_partition_offset(&req.topic, p, Offset::Offset(ts));
         }
-        if let Ok(resolved) = handle
-            .metadata_consumer()
-            .offsets_for_times(tpl, handle.timeout())
-        {
+        let consumer = handle.metadata_consumer();
+        let timeout = handle.timeout();
+        if let Ok(resolved) = run_blocking(|| consumer.offsets_for_times(tpl, timeout)) {
             for &p in &target_partitions {
                 let found = resolved
                     .find_partition(&req.topic, p)
@@ -428,15 +764,18 @@ pub async fn reset_consumer_group_offsets(
     }
 
     if !req.dry_run {
-        let mut cfg = build_rdkafka_config(&handle.profile, handle.secrets(), "cg-reset")?;
-        cfg.set("group.id", &req.group_id);
-        cfg.set("enable.auto.commit", "false");
-        let committer: BaseConsumer<BrokerRewriteContext> = cfg
-            .create_with_context(handle.rewrite_context())
-            .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
-        committer
-            .commit(&commit_tpl, rdkafka::consumer::CommitMode::Sync)
-            .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+        run_blocking(|| {
+            let mut cfg = build_rdkafka_config(&handle.profile, handle.secrets(), "cg-reset")?;
+            cfg.set("group.id", &req.group_id);
+            cfg.set("enable.auto.commit", "false");
+            let committer: BaseConsumer<BrokerRewriteContext> = cfg
+                .create_with_context(handle.rewrite_context())
+                .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
+            committer
+                .commit(&commit_tpl, rdkafka::consumer::CommitMode::Sync)
+                .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))
+        })?;
+        handle.invalidate_groups_cache();
     }
 
     Ok(ResetOffsetsResult {
@@ -462,6 +801,7 @@ pub async fn delete_consumer_group(writable: &WritableCluster<'_>, group_id: &st
             )));
         }
     }
+    handle.invalidate_groups_cache();
     Ok(())
 }
 

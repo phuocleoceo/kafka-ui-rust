@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Pause, Play, Plug, RefreshCw, RotateCcw, Square, Trash2 } from "lucide-react";
 import { api, extractErrorMessage, type ClusterProfileView } from "@/bindings";
@@ -24,8 +24,16 @@ export const KafkaConnectView: React.FC<Props> = ({ clusterView }) => {
   const connectorsQ = useQuery({
     queryKey: ["connect-list", cluster.id, connectName],
     queryFn: () => api.connectListConnectors(cluster.id, connectName),
+    // No keepPreviousData: showing another Connect cluster's connectors while loading
+    // could target actions at the wrong cluster.
     enabled: Boolean(connectName),
   });
+
+  const filtered = useMemo(
+    () =>
+      (connectorsQ.data ?? []).filter((c) => statusFilter === "ALL" || c.state === statusFilter),
+    [connectorsQ.data, statusFilter]
+  );
 
   const detailQ = useQuery({
     queryKey: ["connect-detail", cluster.id, connectName, selectedConnector],
@@ -56,10 +64,6 @@ export const KafkaConnectView: React.FC<Props> = ({ clusterView }) => {
       showToast("error", `Connector ${action} failed`, extractErrorMessage(e).message);
     }
   };
-
-  const filtered = (connectorsQ.data ?? []).filter(
-    (c) => statusFilter === "ALL" || c.state === statusFilter
-  );
 
   return (
     <div className="flex h-full overflow-hidden text-xs">

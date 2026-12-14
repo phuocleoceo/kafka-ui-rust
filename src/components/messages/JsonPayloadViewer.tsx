@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
 import { parse as losslessParse, stringify as losslessStringify } from "lossless-json";
 import { ChevronDown, ChevronRight, Copy, Search, X } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
@@ -37,18 +37,35 @@ function formatChildPath(parentPath: string, key: string | number): string {
   return `${parentPath}[${JSON.stringify(key)}]`;
 }
 
-function matchesSearch(value: unknown, keyLabel: string | undefined, queryLower: string): boolean {
-  if (!queryLower) return true;
-  if (keyLabel !== undefined && keyLabel.toLowerCase().includes(queryLower)) {
-    return true;
-  }
-  if (!isContainer(value)) {
-    return serializeValue(value).toLowerCase().includes(queryLower);
-  }
-  if (Array.isArray(value)) {
-    return value.some((item, idx) => matchesSearch(item, String(idx), queryLower));
-  }
-  return Object.entries(value).some(([k, v]) => matchesSearch(v, k, queryLower));
+/** Children rendered per container before a "show more" control (keeps huge arrays cheap). */
+const CHILD_RENDER_STEP = 200;
+/** Non-root containers bigger than this start collapsed. */
+const AUTO_EXPAND_MAX_ENTRIES = 50;
+
+function containerEntries(value: Record<string, unknown> | unknown[]): [string | number, unknown][] {
+  return Array.isArray(value) ? value.map((item, idx) => [idx, item]) : Object.entries(value);
+}
+
+/**
+ * Single O(N) pass: returns the set of node paths that are visible for `queryLower`
+ * (a node is visible when its key or primitive value matches, or any descendant is visible).
+ */
+function buildSearchMatchSet(root: unknown, queryLower: string): Set<string> {
+  const visible = new Set<string>();
+  const visit = (value: unknown, keyLabel: string | undefined, path: string): boolean => {
+    let hit = keyLabel !== undefined && keyLabel.toLowerCase().includes(queryLower);
+    if (isContainer(value)) {
+      for (const [k, v] of containerEntries(value)) {
+        if (visit(v, String(k), formatChildPath(path, k))) hit = true;
+      }
+    } else if (!hit) {
+      hit = serializeValue(value).toLowerCase().includes(queryLower);
+    }
+    if (hit) visible.add(path);
+    return hit;
+  };
+  visit(root, undefined, "$");
+  return visible;
 }
 
 function renderHighlightedText(text: string, query: string): React.ReactNode {
@@ -75,23 +92,36 @@ interface TreeNodeProps {
   depth: number;
   expandAllSignal: { mode: "default" | "expand" | "collapse"; version: number };
   searchQuery: string;
+  /** Visible paths for the active search; null when no search is active. */
+  matchSet: Set<string> | null;
   onCopy: (text: string, label: string) => void;
   copyPathLabel: string;
   copyValueLabel: string;
+  showMoreLabel: string;
 }
 
-const JsonTreeNode: React.FC<TreeNodeProps> = ({
+const JsonTreeNode = memo(function JsonTreeNode({
   keyName,
   value,
   path,
   depth,
   expandAllSignal,
   searchQuery,
+  matchSet,
   onCopy,
   copyPathLabel,
   copyValueLabel,
-}) => {
-  const [localExpanded, setLocalExpanded] = useState<boolean>(depth < 2);
+  showMoreLabel,
+}: TreeNodeProps) {
+  const [localExpanded, setLocalExpanded] = useState<boolean>(
+    () =>
+      depth === 0 ||
+      (depth < 2 &&
+        isContainer(value) &&
+        (Array.isArray(value) ? value.length : Object.keys(value).length) <=
+          AUTO_EXPAND_MAX_ENTRIES)
+  );
+  const [renderLimit, setRenderLimit] = useState(CHILD_RENDER_STEP);
   const [lastSignalVersion, setLastSignalVersion] = useState<number>(expandAllSignal.version);
 
   if (expandAllSignal.version !== lastSignalVersion) {
@@ -103,15 +133,14 @@ const JsonTreeNode: React.FC<TreeNodeProps> = ({
     }
   }
 
-  const queryLower = searchQuery.trim().toLowerCase();
   const keyLabel = keyName !== undefined ? String(keyName) : undefined;
 
-  if (queryLower && !matchesSearch(value, keyLabel, queryLower)) {
+  if (matchSet && !matchSet.has(path)) {
     return null;
   }
 
   const container = isContainer(value);
-  const expanded = queryLower ? true : localExpanded;
+  const expanded = matchSet ? true : localExpanded;
 
   const renderPrimitive = (v: unknown) => {
     if (v === null) {
@@ -193,9 +222,12 @@ const JsonTreeNode: React.FC<TreeNodeProps> = ({
   }
 
   const isArr = Array.isArray(value);
-  const entries: [string | number, unknown][] = isArr
-    ? value.map((item, idx) => [idx, item])
-    : Object.entries(value);
+  const entries = containerEntries(value);
+  // Under search only visible children count towards the render cap.
+  const shownEntries =
+    expanded && matchSet
+      ? entries.filter(([k]) => matchSet.has(formatChildPath(path, k)))
+      : entries;
   const openBracket = isArr ? "[" : "{";
   const closeBracket = isArr ? "]" : "}";
 
@@ -270,7 +302,7 @@ const JsonTreeNode: React.FC<TreeNodeProps> = ({
 
       {expanded && entries.length > 0 && (
         <>
-          {entries.map(([childKey, childVal]) => (
+          {shownEntries.slice(0, renderLimit).map(([childKey, childVal]) => (
             <JsonTreeNode
               key={String(childKey)}
               keyName={childKey}
@@ -279,11 +311,24 @@ const JsonTreeNode: React.FC<TreeNodeProps> = ({
               depth={depth + 1}
               expandAllSignal={expandAllSignal}
               searchQuery={searchQuery}
+              matchSet={matchSet}
               onCopy={onCopy}
               copyPathLabel={copyPathLabel}
               copyValueLabel={copyValueLabel}
+              showMoreLabel={showMoreLabel}
             />
           ))}
+          {shownEntries.length > renderLimit && (
+            <div style={{ paddingLeft: `${depth * 14 + 22}px` }} className="py-0.5">
+              <button
+                type="button"
+                onClick={() => setRenderLimit((n) => n + CHILD_RENDER_STEP)}
+                className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                {showMoreLabel} ({(shownEntries.length - renderLimit).toLocaleString()})
+              </button>
+            </div>
+          )}
           <div
             className="px-1 py-0.5 text-muted-foreground"
             style={{ paddingLeft: `${depth * 14 + 22}px` }}
@@ -294,7 +339,7 @@ const JsonTreeNode: React.FC<TreeNodeProps> = ({
       )}
     </div>
   );
-};
+});
 
 function renderHighlightedJsonRaw(formatted: string): React.ReactNode {
   const tokenRegex =
@@ -338,10 +383,10 @@ interface JsonPayloadViewerProps {
   isJsonHint?: boolean;
 }
 
-export const JsonPayloadViewer: React.FC<JsonPayloadViewerProps> = ({
+export const JsonPayloadViewer = memo(function JsonPayloadViewer({
   raw,
   isJsonHint = false,
-}) => {
+}: JsonPayloadViewerProps) {
   const locale = useAppStore((s) => s.locale);
   const showToast = useAppStore((s) => s.showToast);
   const [viewMode, setViewMode] = useState<"tree" | "raw">("tree");
@@ -367,6 +412,29 @@ export const JsonPayloadViewer: React.FC<JsonPayloadViewerProps> = ({
     }
   }, [raw, isJsonHint]);
 
+  // Search is applied with a deferred value and one precomputed match set per (data, query).
+  const deferredQuery = useDeferredValue(searchQuery);
+  const trimmedQuery = deferredQuery.trim();
+  const matchSet = useMemo(() => {
+    if (!parsedResult.ok || !trimmedQuery) return null;
+    return buildSearchMatchSet(parsedResult.parsed, trimmedQuery.toLowerCase());
+  }, [parsedResult, trimmedQuery]);
+
+  // Tokenizing the raw view is only done when it is shown, and once per payload.
+  const rawNodes = useMemo(
+    () =>
+      viewMode === "raw" && parsedResult.ok ? renderHighlightedJsonRaw(parsedResult.formatted) : null,
+    [viewMode, parsedResult]
+  );
+
+  const handleCopy = useCallback(
+    (text: string, detail: string) => {
+      navigator.clipboard?.writeText(text);
+      showToast("success", t(locale, "copiedToClipboard"), detail);
+    },
+    [locale, showToast]
+  );
+
   if (raw === null || raw === undefined) {
     return (
       <pre className="rounded border border-border bg-background p-2.5 font-mono text-[11px] italic text-rose-500 dark:text-rose-400">
@@ -382,11 +450,6 @@ export const JsonPayloadViewer: React.FC<JsonPayloadViewerProps> = ({
       </pre>
     );
   }
-
-  const handleCopy = (text: string, detail: string) => {
-    navigator.clipboard?.writeText(text);
-    showToast("success", t(locale, "copiedToClipboard"), detail);
-  };
 
   return (
     <div className="overflow-hidden rounded border border-border bg-background">
@@ -466,17 +529,19 @@ export const JsonPayloadViewer: React.FC<JsonPayloadViewerProps> = ({
             path="$"
             depth={0}
             expandAllSignal={expandAllSignal}
-            searchQuery={searchQuery}
+            searchQuery={trimmedQuery}
+            matchSet={matchSet}
             onCopy={handleCopy}
             copyPathLabel={t(locale, "copyPath")}
             copyValueLabel={t(locale, "copyValue")}
+            showMoreLabel={t(locale, "showMore")}
           />
         </div>
       ) : (
         <pre className="max-h-96 overflow-auto p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all">
-          {renderHighlightedJsonRaw(parsedResult.formatted)}
+          {rawNodes}
         </pre>
       )}
     </div>
   );
-};
+});

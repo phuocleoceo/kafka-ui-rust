@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod analysis;
+pub mod blocking;
 pub mod browser;
 pub mod cluster;
 pub mod consumer_groups;

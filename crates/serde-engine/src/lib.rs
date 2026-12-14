@@ -1,5 +1,6 @@
 pub mod avro;
 pub mod builtin;
+mod cache;
 pub mod json_schema;
 pub mod protobuf;
 pub mod wasm;
@@ -72,6 +73,7 @@ pub struct ResolvedSchema {
     pub id: u32,
     pub schema_type: SchemaKind,
     pub raw_schema: String,
+    /// `(reference name, schema source)` pairs, transitive, ordered dependencies-first.
     pub references: Vec<(String, String)>,
 }
 
@@ -330,7 +332,12 @@ fn decode_schema_registry(bytes: &[u8], ctx: &SerdeContext<'_>) -> Result<Decode
         .ok_or(SerdeError::SchemaNotFound(schema_id))?;
 
     match schema.schema_type {
-        SchemaKind::Avro => avro::decode_confluent_avro(schema_id, &schema.raw_schema, payload),
+        SchemaKind::Avro => avro::decode_confluent_avro_with_refs(
+            schema_id,
+            &schema.raw_schema,
+            &schema.references,
+            payload,
+        ),
         SchemaKind::Json => {
             let mut decoded = builtin::decode_json(payload)?;
             decoded.serde_used = "schema_registry (json)".to_string();

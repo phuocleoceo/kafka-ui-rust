@@ -92,6 +92,7 @@ pub fn run() {
             commands::messages::list_available_serdes_cmd,
             // Consumer Groups
             commands::consumer_groups::list_consumer_groups_cmd,
+            commands::consumer_groups::consumer_groups_lag_cmd,
             commands::consumer_groups::describe_consumer_group_cmd,
             commands::consumer_groups::reset_consumer_group_offsets_cmd,
             commands::consumer_groups::delete_consumer_group_cmd,

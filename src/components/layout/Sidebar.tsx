@@ -63,10 +63,12 @@ export const Sidebar: React.FC<Props> = ({
   useEffect(() => {
     if (!resizing) return;
 
+    // Update state while dragging; write localStorage once on release.
     const handleMouseMove = (e: MouseEvent) => {
-      setSidebarWidth(e.clientX);
+      setSidebarWidth(e.clientX, { persist: false });
     };
     const handleMouseUp = () => {
+      setSidebarWidth(useAppStore.getState().sidebarWidth);
       setResizing(false);
     };
 

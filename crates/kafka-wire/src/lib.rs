@@ -2,6 +2,8 @@ pub mod ops;
 pub mod sasl;
 pub mod transport;
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -52,6 +54,28 @@ pub struct WireConfig {
     pub auth: WireAuth,
     pub client_id: String,
     pub timeout_ms: u64,
+    /// SSH tunnel / Docker listener rewrites applied to every broker endpoint learned from
+    /// Metadata or FindCoordinator: exact `host:port` keys first, then host-only keys
+    /// (port preserved unless the mapped value carries its own port).
+    pub broker_rewrites: BTreeMap<String, String>,
+}
+
+impl WireConfig {
+    /// Map an advertised broker address to the address we can actually dial.
+    pub fn rewrite_addr(&self, addr: &str) -> String {
+        if let Some(mapped) = self.broker_rewrites.get(addr) {
+            return mapped.clone();
+        }
+        if let Some((host, port)) = addr.rsplit_once(':') {
+            if let Some(mapped_host) = self.broker_rewrites.get(host) {
+                if mapped_host.contains(':') {
+                    return mapped_host.clone();
+                }
+                return format!("{mapped_host}:{port}");
+            }
+        }
+        addr.to_string()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,7 +109,7 @@ pub struct PartitionLogDirInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ClientQuotaEntry {
     pub entities: Vec<QuotaEntity>,
-    pub values: std::collections::BTreeMap<String, f64>,
+    pub values: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,4 +150,78 @@ pub struct TransactionDetail {
     pub producer_id: i64,
     pub producer_epoch: i16,
     pub topics: Vec<(String, Vec<i32>)>,
+}
+
+/// One group as reported by ListGroups (v4+, so the state is always present).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedGroupInfo {
+    pub group_id: String,
+    pub protocol_type: String,
+    pub state: String,
+    /// KIP-848 group type (`classic` / `consumer` / `share`), ListGroups v5+ only.
+    pub group_type: Option<String>,
+    /// Broker that answered ListGroups for this group, i.e. its coordinator.
+    pub coordinator_id: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupMemberInfo {
+    pub member_id: String,
+    pub client_id: String,
+    pub client_host: String,
+    /// `(topic, partitions)` decoded from the consumer-protocol assignment (empty otherwise).
+    pub assignments: Vec<(String, Vec<i32>)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupDescription {
+    pub group_id: String,
+    pub state: String,
+    pub protocol_type: String,
+    pub members: Vec<GroupMemberInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommittedOffset {
+    pub topic: String,
+    pub partition: i32,
+    pub offset: i64,
+}
+
+/// Committed offsets (all partitions the group ever committed) plus, optionally, the group
+/// description, fetched from the group coordinator.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupOffsetsSnapshot {
+    pub group_id: String,
+    pub coordinator_id: i32,
+    pub description: Option<GroupDescription>,
+    pub offsets: Vec<CommittedOffset>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrites_exact_and_host_only_addrs() {
+        let mut broker_rewrites = BTreeMap::new();
+        broker_rewrites.insert("b1.internal:9092".to_string(), "127.0.0.1:19092".to_string());
+        broker_rewrites.insert("b2.internal".to_string(), "127.0.0.1".to_string());
+        let cfg = WireConfig {
+            bootstrap_servers: Vec::new(),
+            tls: None,
+            auth: WireAuth::None,
+            client_id: "t".to_string(),
+            timeout_ms: 1000,
+            broker_rewrites,
+        };
+        assert_eq!(cfg.rewrite_addr("b1.internal:9092"), "127.0.0.1:19092");
+        assert_eq!(cfg.rewrite_addr("b2.internal:9093"), "127.0.0.1:9093");
+        assert_eq!(cfg.rewrite_addr("other:9092"), "other:9092");
+    }
 }

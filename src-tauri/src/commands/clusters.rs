@@ -56,44 +56,31 @@ pub struct AppPathsInfo {
 
 #[tauri::command]
 pub async fn list_clusters(state: State<'_, AppState>) -> CmdResult<Vec<ClusterProfileView>> {
-    let file = state
-        .config_repo
-        .load_clusters()
-        .map_err(|e| map_err(e.into()))?;
+    let file = state.clusters().map_err(map_err)?;
     let connected_ids = state.pool.connected_ids();
+    // Secret presence is memoized by `SecretManager`, so this does not hit the keychain per call.
+    let has_secret = |secret_ref: Option<&str>| {
+        secret_ref
+            .and_then(|r| state.secrets.has(r).ok())
+            .unwrap_or(false)
+    };
 
     let views = file
         .clusters
-        .into_iter()
+        .iter()
         .map(|profile| {
-            let has_sasl_password = profile
-                .sasl
-                .as_ref()
-                .and_then(|s| s.password_secret_ref.as_deref())
-                .and_then(|r| state.secrets.has(r).ok())
-                .unwrap_or(false);
-            let has_tls_passphrase = profile
-                .tls
-                .as_ref()
-                .and_then(|t| t.passphrase_secret_ref.as_deref())
-                .and_then(|r| state.secrets.has(r).ok())
-                .unwrap_or(false);
-            let has_sr_password = profile
-                .schema_registry
-                .as_ref()
-                .and_then(|s| s.password_secret_ref.as_deref())
-                .and_then(|r| state.secrets.has(r).ok())
-                .unwrap_or(false);
-            let has_sr_bearer_token = profile
-                .schema_registry
-                .as_ref()
-                .and_then(|s| s.bearer_token_secret_ref.as_deref())
-                .and_then(|r| state.secrets.has(r).ok())
-                .unwrap_or(false);
+            let has_sasl_password =
+                has_secret(profile.sasl.as_ref().and_then(|s| s.password_secret_ref.as_deref()));
+            let has_tls_passphrase =
+                has_secret(profile.tls.as_ref().and_then(|t| t.passphrase_secret_ref.as_deref()));
+            let sr = profile.schema_registry.as_ref();
+            let has_sr_password = has_secret(sr.and_then(|s| s.password_secret_ref.as_deref()));
+            let has_sr_bearer_token =
+                has_secret(sr.and_then(|s| s.bearer_token_secret_ref.as_deref()));
             let connected = connected_ids.contains(&profile.id);
 
             ClusterProfileView {
-                profile,
+                profile: profile.clone(),
                 has_sasl_password,
                 has_tls_passphrase,
                 has_sr_password,
@@ -172,33 +159,31 @@ pub async fn save_cluster(
         }
     }
 
-    let mut file = state
-        .config_repo
-        .load_clusters()
-        .map_err(|e| map_err(e.into()))?;
-    if let Some(existing) = file.clusters.iter_mut().find(|c| c.id == profile.id) {
-        *existing = profile.clone();
-    } else {
-        file.clusters.push(profile.clone());
-    }
     state
-        .config_repo
-        .save_clusters(&file)
-        .map_err(|e| map_err(e.into()))?;
+        .modify_clusters(|file| {
+            if let Some(existing) = file.clusters.iter_mut().find(|c| c.id == profile.id) {
+                *existing = profile.clone();
+            } else {
+                file.clusters.push(profile.clone());
+            }
+            Some(())
+        })
+        .map_err(map_err)?;
 
-    // Evict stale client handle so next call uses updated config
-    state.pool.evict(&profile.id);
+    // Evict stale Kafka handle + HTTP clients so the next call uses the updated config/secrets
+    state.invalidate_cluster(&profile.id);
     Ok(profile)
 }
 
 #[tauri::command]
 pub async fn delete_cluster(state: State<'_, AppState>, cluster_id: String) -> CmdResult<()> {
-    let mut file = state
-        .config_repo
-        .load_clusters()
-        .map_err(|e| map_err(e.into()))?;
-    if let Some(pos) = file.clusters.iter().position(|c| c.id == cluster_id) {
-        let removed = file.clusters.remove(pos);
+    let removed = state
+        .modify_clusters(|file| {
+            let pos = file.clusters.iter().position(|c| c.id == cluster_id)?;
+            Some(file.clusters.remove(pos))
+        })
+        .map_err(map_err)?;
+    if let Some(removed) = removed {
         // Clean up associated keychain secrets
         if let Some(r) = removed.sasl.and_then(|s| s.password_secret_ref) {
             let _ = state.secrets.delete(&r);
@@ -206,11 +191,7 @@ pub async fn delete_cluster(state: State<'_, AppState>, cluster_id: String) -> C
         if let Some(r) = removed.tls.and_then(|t| t.passphrase_secret_ref) {
             let _ = state.secrets.delete(&r);
         }
-        state
-            .config_repo
-            .save_clusters(&file)
-            .map_err(|e| map_err(e.into()))?;
-        state.pool.evict(&cluster_id);
+        state.invalidate_cluster(&cluster_id);
     }
     Ok(())
 }
@@ -220,24 +201,16 @@ pub async fn duplicate_cluster(
     state: State<'_, AppState>,
     cluster_id: String,
 ) -> CmdResult<ClusterProfile> {
-    let mut file = state
-        .config_repo
-        .load_clusters()
-        .map_err(|e| map_err(e.into()))?;
-    let mut copy = file
-        .clusters
-        .iter()
-        .find(|c| c.id == cluster_id)
-        .cloned()
-        .ok_or_else(|| str_err("NOT_FOUND", "Cluster not found"))?;
-    copy.id = Uuid::new_v4().to_string();
-    copy.name = format!("{} (Copy)", copy.name);
-    file.clusters.push(copy.clone());
     state
-        .config_repo
-        .save_clusters(&file)
-        .map_err(|e| map_err(e.into()))?;
-    Ok(copy)
+        .modify_clusters(|file| {
+            let mut copy = file.clusters.iter().find(|c| c.id == cluster_id).cloned()?;
+            copy.id = Uuid::new_v4().to_string();
+            copy.name = format!("{} (Copy)", copy.name);
+            file.clusters.push(copy.clone());
+            Some(copy)
+        })
+        .map_err(map_err)?
+        .ok_or_else(|| str_err("NOT_FOUND", "Cluster not found"))
 }
 
 #[tauri::command]
@@ -249,14 +222,19 @@ pub async fn test_cluster_connection(
     let mut profile = input.profile;
     // Temporarily store inline password into session ref if testing unsaved profile
     let tmp_secrets = state.secrets.clone();
+    let mut tmp_ref = None;
     if let Some(pw) = input.sasl_password.filter(|s| !s.is_empty()) {
-        let tmp_ref = format!("__test_tmp_{}", Uuid::new_v4());
-        let _ = tmp_secrets.set(&tmp_ref, &pw);
+        let sref = format!("__test_tmp_{}", Uuid::new_v4());
+        let _ = tmp_secrets.set(&sref, &pw);
         if let Some(sasl) = &mut profile.sasl {
-            sasl.password_secret_ref = Some(tmp_ref);
+            sasl.password_secret_ref = Some(sref.clone());
         }
+        tmp_ref = Some(sref);
     }
     let res = test_connection(profile, tmp_secrets, timeout_ms.unwrap_or(10_000)).await;
+    if let Some(sref) = tmp_ref {
+        let _ = state.secrets.delete(&sref);
+    }
     Ok(res)
 }
 
@@ -303,25 +281,28 @@ pub async fn import_clusters_from_text(
         }
     };
 
-    let mut file = state
-        .config_repo
-        .load_clusters()
-        .map_err(|e| map_err(e.into()))?;
     let mut warnings = Vec::new();
     let count = imported.len();
+    let mut profiles = Vec::with_capacity(count);
 
     for item in imported {
         for (sref, secret_val) in item.extracted_secrets {
             let _ = state.secrets.set(&sref, &secret_val);
         }
         warnings.extend(item.warnings);
-        file.clusters.push(item.profile);
+        profiles.push(item.profile);
     }
 
+    let imported_ids: Vec<String> = profiles.iter().map(|p| p.id.clone()).collect();
     state
-        .config_repo
-        .save_clusters(&file)
-        .map_err(|e| map_err(e.into()))?;
+        .modify_clusters(|file| {
+            file.clusters.extend(profiles);
+            Some(())
+        })
+        .map_err(map_err)?;
+    for id in &imported_ids {
+        state.invalidate_cluster(id);
+    }
 
     Ok(ImportSummary {
         imported_count: count,
@@ -350,6 +331,8 @@ pub async fn unlock_encrypted_vault(
         .secrets
         .switch_to_encrypted_vault(vault_path, master_password)
         .map_err(|e| map_err(e.into()))?;
+    // Every cached client may hold credentials from the previous secret backend.
+    state.invalidate_all_clusters();
     Ok(state.secrets.backend_kind())
 }
 

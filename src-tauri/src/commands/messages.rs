@@ -1,19 +1,22 @@
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use kafka_core::blocking::run_blocking;
 use kafka_core::browser::{
     export_messages_to_file, get_message_full, stream_messages, BrowseRequest, KafkaMessageDto,
     MessageStreamEvent,
 };
+use kafka_core::error::KafkaUiError;
 use kafka_core::filter::{test_filter_on_sample, MessageFilterSpec, TestFilterResult};
 use kafka_core::producer::{
     produce_batch, produce_message, purge_topic_records, replay_message, BatchProduceResult,
     ProduceMessageRequest, ProduceResult,
 };
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -21,6 +24,7 @@ use crate::state::{map_err, ActiveStreamHandle, AppState, CmdResult};
 
 #[tauri::command]
 pub async fn start_message_stream(
+    app: AppHandle,
     state: State<'_, AppState>,
     cluster_id: String,
     request: BrowseRequest,
@@ -43,27 +47,59 @@ pub async fn start_message_stream(
         .schema_registry_client(&cluster_id)
         .ok()
         .map(|sr| sr.cached_resolver());
+    let wasm_plugins = Some(state.wasm_plugins.clone());
     let cursors = state.cursors.clone();
     let sid_clone = stream_id.clone();
+    let sid_done = stream_id.clone();
 
-    tauri::async_runtime::spawn(async move {
-        let cancel_on_drop = cancel.clone();
-        stream_messages(
-            handle,
-            sid_clone,
-            request,
-            cursors,
-            schema_resolver,
-            cancel,
-            paused,
-            move |evt| {
-                // Auto-cancel stream if Channel is dropped (tab closed / webview reloaded)
-                if on_event.send(evt).is_err() {
-                    cancel_on_drop.cancel();
-                }
-            },
-        )
-        .await;
+    // Remember whether the stream emitted its terminal event (Done / Error), so one is always
+    // sent even if the stream task dies.
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_in_emit = finished.clone();
+    let fallback_events = on_event.clone();
+    let cancel_on_drop = cancel.clone();
+    let emit = move |evt: MessageStreamEvent| {
+        if matches!(
+            evt,
+            MessageStreamEvent::Done { .. } | MessageStreamEvent::Error { .. }
+        ) {
+            finished_in_emit.store(true, Ordering::Release);
+        }
+        // Auto-cancel stream if Channel is dropped (tab closed / webview reloaded)
+        if on_event.send(evt).is_err() {
+            cancel_on_drop.cancel();
+        }
+    };
+
+    // librdkafka metadata / ListOffsets / poll calls block, and a live tail never yields: run
+    // each stream on its own blocking-pool thread so it cannot pin an async worker (and stall
+    // other commands such as cancel/pause). Cancel and pause are flags checked by the loop.
+    tauri::async_runtime::spawn_blocking(move || {
+        let run = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            tauri::async_runtime::block_on(stream_messages(
+                handle,
+                sid_clone,
+                request,
+                cursors,
+                schema_resolver,
+                wasm_plugins,
+                cancel,
+                paused,
+                emit,
+            ))
+        }));
+        if !finished.load(Ordering::Acquire) {
+            let message = if run.is_err() {
+                "Message stream stopped unexpectedly (internal error)"
+            } else {
+                "Message stream ended without a result"
+            };
+            let _ = fallback_events.send(MessageStreamEvent::Error {
+                stream_id: sid_done.clone(),
+                error: KafkaUiError::Kafka(message.to_string()).to_ui_payload(),
+            });
+        }
+        let _ = app.state::<AppState>().active_streams.remove(&sid_done);
     });
 
     Ok(stream_id)
@@ -107,6 +143,7 @@ pub async fn get_message_full_cmd(
         .schema_registry_client(&cluster_id)
         .ok()
         .map(|sr| sr.cached_resolver());
+    // Blocking librdkafka work inside runs via `run_blocking`; the value is never truncated.
     get_message_full(
         &handle,
         &topic,
@@ -115,6 +152,7 @@ pub async fn get_message_full_cmd(
         key_serde.as_deref().unwrap_or("auto"),
         value_serde.as_deref().unwrap_or("auto"),
         resolver.as_deref(),
+        Some(state.wasm_plugins.as_ref()),
     )
     .await
     .map_err(map_err)
@@ -267,7 +305,8 @@ pub async fn export_messages_cmd(
     format: String,
     output_path: String,
 ) -> CmdResult<usize> {
-    export_messages_to_file(&messages, &format, &PathBuf::from(output_path)).map_err(map_err)
+    let path = PathBuf::from(output_path);
+    run_blocking(|| export_messages_to_file(&messages, &format, &path)).map_err(map_err)
 }
 
 #[tauri::command]

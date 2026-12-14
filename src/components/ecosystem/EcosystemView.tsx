@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Activity, Play, Terminal, Puzzle } from "lucide-react";
 import {
   api,
@@ -29,6 +29,7 @@ export const EcosystemView: React.FC<Props> = ({ clusterView }) => {
     queryKey: ["ksql-entities", cluster.id],
     queryFn: () => api.ksqlListEntities(cluster.id),
     enabled: subTab === "ksql" && Boolean(cluster.ksqldbUrl),
+    placeholderData: keepPreviousData,
   });
 
   const wasmQ = useQuery({

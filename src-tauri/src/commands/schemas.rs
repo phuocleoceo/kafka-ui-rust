@@ -59,14 +59,13 @@ pub async fn sr_register_schema(
     cluster_id: String,
     request: RegisterSchemaRequest,
 ) -> CmdResult<u32> {
-    // Enforce Production Guard
-    let handle = state.cluster_handle(&cluster_id).map_err(map_err)?;
-    let _writable = handle.writable().map_err(map_err)?;
+    // Enforce Production Guard (from the cached profile; no Kafka connection needed)
+    let profile = state.writable_profile(&cluster_id).map_err(map_err)?;
     let sr = state.schema_registry_client(&cluster_id).map_err(map_err)?;
     let res = sr.register_schema(&request).await;
     state.log_write_activity(
         &cluster_id,
-        &handle.profile.name,
+        &profile.name,
         "REGISTER_SCHEMA",
         &request.subject,
         res.as_ref().ok().map(|id| format!("schema_id={id}")),
@@ -109,13 +108,12 @@ pub async fn sr_set_compatibility(
     subject: Option<String>,
     level: String,
 ) -> CmdResult<String> {
-    let handle = state.cluster_handle(&cluster_id).map_err(map_err)?;
-    let _writable = handle.writable().map_err(map_err)?;
+    let profile = state.writable_profile(&cluster_id).map_err(map_err)?;
     let sr = state.schema_registry_client(&cluster_id).map_err(map_err)?;
     let res = sr.set_compatibility(subject.as_deref(), &level).await;
     state.log_write_activity(
         &cluster_id,
-        &handle.profile.name,
+        &profile.name,
         "SET_SCHEMA_COMPATIBILITY",
         subject.as_deref().unwrap_or("GLOBAL"),
         Some(level),
@@ -131,13 +129,12 @@ pub async fn sr_delete_subject(
     subject: String,
     permanent: bool,
 ) -> CmdResult<Vec<i32>> {
-    let handle = state.cluster_handle(&cluster_id).map_err(map_err)?;
-    let _writable = handle.writable().map_err(map_err)?;
+    let profile = state.writable_profile(&cluster_id).map_err(map_err)?;
     let sr = state.schema_registry_client(&cluster_id).map_err(map_err)?;
     let res = sr.delete_subject(&subject, permanent).await;
     state.log_write_activity(
         &cluster_id,
-        &handle.profile.name,
+        &profile.name,
         "DELETE_SCHEMA_SUBJECT",
         &subject,
         Some(format!("permanent={permanent}")),

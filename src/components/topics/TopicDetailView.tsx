@@ -71,6 +71,8 @@ export const TopicDetailView: React.FC<Props> = ({
     queryKey: ["topic-analysis", cluster.id, topicName],
     queryFn: () => api.analyzeTopic(cluster.id, topicName, 5000, 15000),
     enabled: subTab === "analysis",
+    // Sampling 5,000 messages is expensive: only re-run on explicit "Re-run Sample".
+    staleTime: Infinity,
   });
 
   const producersQ = useQuery({
@@ -271,8 +273,10 @@ export const TopicDetailView: React.FC<Props> = ({
               <h3 className="font-semibold">Topic Payload & Partition Skew Analysis (Phase 3)</h3>
               <button
                 onClick={() => analysisQ.refetch()}
-                className="rounded border border-border px-2.5 py-1 hover:bg-muted"
+                disabled={analysisQ.isFetching}
+                className="flex items-center gap-1 rounded border border-border px-2.5 py-1 hover:bg-muted disabled:opacity-50"
               >
+                <RefreshCw className={`h-3 w-3 ${analysisQ.isFetching ? "animate-spin" : ""}`} />
                 Re-run Sample (5,000 msgs)
               </button>
             </div>

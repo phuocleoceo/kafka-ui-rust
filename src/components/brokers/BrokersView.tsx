@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import React, { useDeferredValue, useMemo, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { HardDrive, RefreshCw, Server, Sliders, Activity } from "lucide-react";
 import { api, extractErrorMessage, type ClusterProfileView } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
@@ -22,6 +22,7 @@ export const BrokersView: React.FC<Props> = ({ clusterView }) => {
   const brokersQ = useQuery({
     queryKey: ["brokers", cluster.id],
     queryFn: () => api.listBrokers(cluster.id),
+    placeholderData: keepPreviousData,
   });
 
   const activeBrokerId = selectedBrokerId ?? brokersQ.data?.[0]?.id ?? null;
@@ -32,16 +33,26 @@ export const BrokersView: React.FC<Props> = ({ clusterView }) => {
     enabled: subTab === "configs" && activeBrokerId !== null,
   });
 
+  const deferredConfigFilter = useDeferredValue(configFilter);
+  const visibleConfigs = useMemo(() => {
+    const q = deferredConfigFilter.toLowerCase();
+    return (configsQ.data ?? []).filter(
+      (c) => (!onlyOverrides || !c.isDefault) && c.name.toLowerCase().includes(q)
+    );
+  }, [configsQ.data, onlyOverrides, deferredConfigFilter]);
+
   const logDirsQ = useQuery({
     queryKey: ["log-dirs", cluster.id],
     queryFn: () => api.describeLogDirs(cluster.id),
     enabled: subTab === "logdirs",
+    placeholderData: keepPreviousData,
   });
 
   const txnsQ = useQuery({
     queryKey: ["transactions", cluster.id],
     queryFn: () => api.listTransactions(cluster.id),
     enabled: subTab === "transactions",
+    placeholderData: keepPreviousData,
   });
 
   const handleSaveBrokerConfig = async () => {
@@ -194,10 +205,7 @@ export const BrokersView: React.FC<Props> = ({ clusterView }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/50">
-                {configsQ.data
-                  ?.filter((c) => (!onlyOverrides || !c.isDefault))
-                  .filter((c) => c.name.toLowerCase().includes(configFilter.toLowerCase()))
-                  .map((c) => (
+                {visibleConfigs.map((c) => (
                     <tr key={c.name} className="hover:bg-muted/25">
                       <td className="py-1.5 pr-4 font-mono">{c.name}</td>
                       <td className="py-1.5 pr-4 font-mono break-all">

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Shield, Gauge, Sparkles } from "lucide-react";
 import { api, extractErrorMessage, type AclBinding, type ClusterProfileView } from "@/bindings";
 import { useAppStore } from "@/stores/appStore";
@@ -32,6 +32,7 @@ export const SecurityView: React.FC<Props> = ({ clusterView }) => {
     queryKey: ["quotas", cluster.id],
     queryFn: () => api.describeClientQuotas(cluster.id),
     enabled: subTab === "quotas",
+    placeholderData: keepPreviousData,
   });
   const [quotaEntityType, setQuotaEntityType] = useState("client-id");
   const [quotaEntityName, setQuotaEntityName] = useState("");

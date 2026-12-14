@@ -9,7 +9,8 @@ const queryClient = new QueryClient({
     queries: {
       refetchOnWindowFocus: false,
       retry: 1,
-      staleTime: 10_000,
+      // Inactive tabs unmount; a longer staleTime avoids refetching every list on each tab switch.
+      staleTime: 30_000,
     },
   },
 });

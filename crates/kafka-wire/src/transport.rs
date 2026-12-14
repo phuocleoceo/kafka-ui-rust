@@ -34,15 +34,39 @@ pub struct BrokerConnection {
 
 impl BrokerConnection {
     pub async fn connect(addr: &str, cfg: &WireConfig) -> Result<Self> {
+        let connector = match &cfg.tls {
+            Some(tls_cfg) => Some(build_tls_connector(tls_cfg)?),
+            None => None,
+        };
+        Self::connect_with(addr, cfg, connector).await
+    }
+
+    /// Connect reusing an already-built TLS connector (required iff `cfg.tls` is set), so
+    /// pooled clients do not re-read PEM files and rebuild the rustls config per connection.
+    pub async fn connect_with(
+        addr: &str,
+        cfg: &WireConfig,
+        connector: Option<TlsConnector>,
+    ) -> Result<Self> {
         let timeout = Duration::from_millis(cfg.timeout_ms.max(1000));
         let tcp = tokio::time::timeout(timeout, TcpStream::connect(addr))
             .await
             .map_err(|_| WireError::Timeout)??;
         let _ = tcp.set_nodelay(true);
 
-        let stream: Box<dyn AsyncStream> = if let Some(tls_cfg) = &cfg.tls {
-            let connector = build_tls_connector(tls_cfg)?;
-            let host = addr.split(':').next().unwrap_or("localhost").to_string();
+        let connector = match (&cfg.tls, connector) {
+            (Some(_), Some(c)) => Some(c),
+            (Some(tls_cfg), None) => Some(build_tls_connector(tls_cfg)?),
+            (None, _) => None,
+        };
+        let stream: Box<dyn AsyncStream> = if let Some(connector) = connector {
+            let host = addr
+                .rsplit_once(':')
+                .map(|(h, _)| h)
+                .unwrap_or(addr)
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string();
             let server_name = ServerName::try_from(host)
                 .map_err(|e| WireError::Tls(format!("Invalid TLS server name: {e}")))?;
             let tls_stream = tokio::time::timeout(timeout, connector.connect(server_name, tcp))
@@ -243,7 +267,12 @@ impl BrokerConnection {
                     .await?;
                 check_sasl_resp(&resp1)?;
 
-                let (client_final, _expected_sig) = state.handle_server_first(&resp1.auth_bytes)?;
+                // PBKDF2 (4096+ HMAC iterations) is CPU-bound: keep it off the async worker.
+                let server_first = resp1.auth_bytes.clone();
+                let (client_final, _expected_sig) =
+                    tokio::task::spawn_blocking(move || state.handle_server_first(&server_first))
+                        .await
+                        .map_err(|e| WireError::Sasl(format!("SCRAM worker failed: {e}")))??;
                 let mut req2 = SaslAuthenticateRequest::default();
                 req2.auth_bytes = Bytes::from(client_final);
                 let resp2: SaslAuthenticateResponse = self
@@ -270,7 +299,7 @@ fn check_sasl_resp(resp: &SaslAuthenticateResponse) -> Result<()> {
     Ok(())
 }
 
-fn build_tls_connector(tls_cfg: &WireTlsConfig) -> Result<TlsConnector> {
+pub(crate) fn build_tls_connector(tls_cfg: &WireTlsConfig) -> Result<TlsConnector> {
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 

@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use app_storage::sanitizer::sanitize_map;
@@ -41,6 +44,8 @@ pub struct ConnectClusterInfo {
 pub struct ConnectorTaskStatus {
     pub id: i32,
     pub state: String,
+    /// Connect REST returns `worker_id`; the UI receives `workerId`.
+    #[serde(alias = "worker_id")]
     pub worker_id: String,
     pub trace: Option<String>,
 }
@@ -117,6 +122,10 @@ impl KafkaConnectClient {
         }
     }
 
+    async fn get_value(&self, path: String) -> Result<serde_json::Value> {
+        self.send_json(Method::GET, &path, None).await
+    }
+
     async fn send_empty(
         &self,
         method: Method,
@@ -160,50 +169,88 @@ impl KafkaConnectClient {
         })
     }
 
+    /// Lists connectors with one request (`?expand=info&expand=status`, Connect >= 2.3), falling
+    /// back to bounded-concurrent per-connector status/config lookups on older Connect versions.
     pub async fn list_connectors(&self) -> Result<Vec<ConnectorSummary>> {
-        let names: Vec<String> = self.send_json(Method::GET, "/connectors", None).await?;
-        let mut summaries = Vec::with_capacity(names.len());
-        for name in names {
-            if let Ok(detail) = self.get_connector_details(&name).await {
-                summaries.push(detail.summary);
+        let raw: serde_json::Value = self
+            .send_json(Method::GET, "/connectors?expand=info&expand=status", None)
+            .await?;
+
+        let mut summaries = match raw {
+            serde_json::Value::Array(_) => {
+                // Connect < 2.3 ignores `expand` and returns the plain list of names.
+                let names: Vec<String> = serde_json::from_value(raw).unwrap_or_default();
+                self.list_connectors_fallback(&names).await
             }
-        }
+            other => match serde_json::from_value::<BTreeMap<String, ExpandedConnector>>(other) {
+                Ok(expanded) => expanded
+                    .into_iter()
+                    .filter_map(|(name, entry)| self.summary_from_expanded(name, entry))
+                    .collect(),
+                Err(_) => {
+                    let names: Vec<String> =
+                        self.send_json(Method::GET, "/connectors", None).await?;
+                    self.list_connectors_fallback(&names).await
+                }
+            },
+        };
         summaries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(summaries)
+    }
+
+    fn summary_from_expanded(
+        &self,
+        name: String,
+        entry: ExpandedConnector,
+    ) -> Option<ConnectorSummary> {
+        let status = entry.status?;
+        let connector_class = entry
+            .info
+            .and_then(|info| info.config.get("connector.class").cloned());
+        Some(build_summary(&self.config.name, name, status, connector_class))
+    }
+
+    async fn list_connectors_fallback(&self, names: &[String]) -> Vec<ConnectorSummary> {
+        const MAX_IN_FLIGHT: usize = 8;
+        let mut summaries = Vec::with_capacity(names.len());
+        for chunk in names.chunks(MAX_IN_FLIGHT) {
+            let results = join_all(chunk.iter().map(|n| self.fetch_summary(n)).collect()).await;
+            summaries.extend(results.into_iter().flatten());
+        }
+        summaries
+    }
+
+    /// Status + config (for `connector.class`) fetched concurrently; topics are not needed here.
+    async fn fetch_summary(&self, name: &str) -> Result<ConnectorSummary> {
+        let enc = url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>();
+        let mut responses = join_all(vec![
+            self.get_value(format!("/connectors/{enc}/status")),
+            self.get_value(format!("/connectors/{enc}/config")),
+        ])
+        .await
+        .into_iter();
+        let status = parse_status(responses.next())?;
+        let raw_cfg = parse_config(responses.next());
+        let connector_class = raw_cfg.get("connector.class").cloned();
+        Ok(build_summary(&self.config.name, name.to_string(), status, connector_class))
     }
 
     pub async fn get_connector_details(&self, name: &str) -> Result<ConnectorDetails> {
         let enc = url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>();
 
-        #[derive(Deserialize)]
-        struct RawStatus {
-            #[serde(rename = "type")]
-            connector_type: Option<String>,
-            connector: RawConnState,
-            tasks: Vec<ConnectorTaskStatus>,
-        }
-        #[derive(Deserialize)]
-        struct RawConnState {
-            state: String,
-            worker_id: String,
-        }
-
-        let status: RawStatus = self
-            .send_json(Method::GET, &format!("/connectors/{enc}/status"), None)
-            .await?;
-        let raw_cfg: BTreeMap<String, String> = self
-            .send_json(Method::GET, &format!("/connectors/{enc}/config"), None)
-            .await
-            .unwrap_or_default();
-
-        let connector_class = raw_cfg.get("connector.class").cloned();
-        let config = sanitize_map(&raw_cfg);
-
-        // Fetch topics used by connector
-        let topics: Vec<String> = self
-            .send_json::<serde_json::Value>(Method::GET, &format!("/connectors/{enc}/topics"), None)
-            .await
-            .ok()
+        // Status, config and topics are independent: fetch them concurrently.
+        let mut responses = join_all(vec![
+            self.get_value(format!("/connectors/{enc}/status")),
+            self.get_value(format!("/connectors/{enc}/config")),
+            self.get_value(format!("/connectors/{enc}/topics")),
+        ])
+        .await
+        .into_iter();
+        let status = parse_status(responses.next())?;
+        let raw_cfg = parse_config(responses.next());
+        let topics: Vec<String> = responses
+            .next()
+            .and_then(|r| r.ok())
             .and_then(|v| {
                 v.get(name)
                     .and_then(|inner| inner.get("topics"))
@@ -216,27 +263,15 @@ impl KafkaConnectClient {
             })
             .unwrap_or_default();
 
-        let tasks_running = status.tasks.iter().filter(|t| t.state == "RUNNING").count();
-        let tasks_failed = status.tasks.iter().filter(|t| t.state == "FAILED").count();
-
-        let summary = ConnectorSummary {
-            connect_cluster: self.config.name.clone(),
-            name: name.to_string(),
-            connector_type: status
-                .connector_type
-                .unwrap_or_else(|| "unknown".to_string()),
-            state: status.connector.state,
-            worker_id: status.connector.worker_id,
-            tasks_total: status.tasks.len(),
-            tasks_running,
-            tasks_failed,
-            connector_class,
-        };
+        let connector_class = raw_cfg.get("connector.class").cloned();
+        let config = sanitize_map(&raw_cfg);
+        let tasks = status.tasks.clone();
+        let summary = build_summary(&self.config.name, name.to_string(), status, connector_class);
 
         Ok(ConnectorDetails {
             summary,
             config,
-            tasks: status.tasks,
+            tasks,
             topics,
         })
     }
@@ -346,6 +381,98 @@ impl KafkaConnectClient {
     }
 }
 
+#[derive(Deserialize)]
+struct RawStatus {
+    #[serde(rename = "type")]
+    connector_type: Option<String>,
+    connector: RawConnState,
+    tasks: Vec<ConnectorTaskStatus>,
+}
+
+#[derive(Deserialize)]
+struct RawConnState {
+    state: String,
+    worker_id: String,
+}
+
+#[derive(Deserialize)]
+struct RawConnectorInfo {
+    #[serde(default)]
+    config: BTreeMap<String, String>,
+}
+
+/// One entry of `GET /connectors?expand=info&expand=status`.
+#[derive(Deserialize)]
+struct ExpandedConnector {
+    info: Option<RawConnectorInfo>,
+    status: Option<RawStatus>,
+}
+
+fn parse_status(resp: Option<Result<serde_json::Value>>) -> Result<RawStatus> {
+    let value = resp.ok_or_else(|| ConnectError::Api {
+        status: 0,
+        message: "Missing connector status response".to_string(),
+    })??;
+    serde_json::from_value(value).map_err(|e| ConnectError::Api {
+        status: 0,
+        message: format!("Unexpected connector status response: {e}"),
+    })
+}
+
+fn parse_config(resp: Option<Result<serde_json::Value>>) -> BTreeMap<String, String> {
+    resp.and_then(|r| r.ok())
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+fn build_summary(
+    connect_cluster: &str,
+    name: String,
+    status: RawStatus,
+    connector_class: Option<String>,
+) -> ConnectorSummary {
+    let tasks_running = status.tasks.iter().filter(|t| t.state == "RUNNING").count();
+    let tasks_failed = status.tasks.iter().filter(|t| t.state == "FAILED").count();
+    ConnectorSummary {
+        connect_cluster: connect_cluster.to_string(),
+        name,
+        connector_type: status
+            .connector_type
+            .unwrap_or_else(|| "unknown".to_string()),
+        state: status.connector.state,
+        worker_id: status.connector.worker_id,
+        tasks_total: status.tasks.len(),
+        tasks_running,
+        tasks_failed,
+        connector_class,
+    }
+}
+
+/// Polls all futures concurrently on the current task (no spawning, no extra dependency) and
+/// returns their outputs in input order.
+async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
+    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    poll_fn(|cx| {
+        let mut pending = false;
+        for (fut, slot) in futures.iter_mut().zip(outputs.iter_mut()) {
+            if slot.is_none() {
+                match fut.as_mut().poll(cx) {
+                    Poll::Ready(out) => *slot = Some(out),
+                    Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
+}
+
 fn version_at_least(version: &str, min_major: u32, min_minor: u32) -> bool {
     let parts: Vec<u32> = version
         .split('.')
@@ -367,6 +494,40 @@ fn version_at_least(version: &str, min_major: u32, min_minor: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_expanded_connector_list() {
+        let raw = serde_json::json!({
+            "orders-sink": {
+                "info": {
+                    "name": "orders-sink",
+                    "config": { "connector.class": "io.example.Sink", "tasks.max": "1" },
+                    "tasks": [{ "connector": "orders-sink", "task": 0 }],
+                    "type": "sink"
+                },
+                "status": {
+                    "name": "orders-sink",
+                    "connector": { "state": "RUNNING", "worker_id": "w1:8083" },
+                    "tasks": [
+                        { "id": 0, "state": "RUNNING", "worker_id": "w1:8083" },
+                        { "id": 1, "state": "FAILED", "worker_id": "w2:8083", "trace": "boom" }
+                    ],
+                    "type": "sink"
+                }
+            }
+        });
+        let expanded: BTreeMap<String, ExpandedConnector> = serde_json::from_value(raw).unwrap();
+        let (name, entry) = expanded.into_iter().next().unwrap();
+        let class = entry
+            .info
+            .and_then(|i| i.config.get("connector.class").cloned());
+        let summary = build_summary("main", name, entry.status.unwrap(), class);
+        assert_eq!(summary.connector_type, "sink");
+        assert_eq!(summary.tasks_total, 2);
+        assert_eq!(summary.tasks_running, 1);
+        assert_eq!(summary.tasks_failed, 1);
+        assert_eq!(summary.connector_class.as_deref(), Some("io.example.Sink"));
+    }
 
     #[test]
     fn detects_kip_875_connect_version() {

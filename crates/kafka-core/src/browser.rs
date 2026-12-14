@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::num::NonZeroUsize;
@@ -11,12 +12,17 @@ use base64::Engine;
 use lru::LruCache;
 use parking_lot::Mutex;
 use rdkafka::consumer::{BaseConsumer, Consumer};
-use rdkafka::message::{Headers, Message, Timestamp};
+use rdkafka::message::{BorrowedMessage, Headers, Message, Timestamp};
 use rdkafka::{Offset, TopicPartitionList};
 use serde::{Deserialize, Serialize};
-use serde_engine::{decode_bytes, PayloadFormat, SchemaResolver, SerdeContext, TargetPart};
+use serde_engine::wasm::WasmSerdeRegistry;
+use serde_engine::{
+    decode_bytes, parse_confluent_wire_header, topic_bound_serde, DecodedPayload, PayloadFormat,
+    SchemaResolver, SerdeContext, TargetPart,
+};
 use tokio_util::sync::CancellationToken;
 
+use crate::admin::fetch_watermarks_batch;
 use crate::cluster::{build_rdkafka_config, ClusterHandle};
 use crate::error::{KafkaUiError, Result};
 use crate::filter::{CompiledFilter, FilterRecord, MessageFilterSpec};
@@ -82,6 +88,22 @@ fn default_max_scan_messages() -> usize {
 }
 fn default_max_scan_ms() -> u64 {
     30_000
+}
+
+/// Largest page the backend serves (kafbat caps it at 500 too).
+pub const MAX_PAGE_SIZE: usize = 500;
+/// Upper bound for `max_scan_messages`.
+pub const MAX_SCAN_MESSAGES: usize = 1_000_000;
+/// Upper bound for `max_scan_ms`.
+pub const MAX_SCAN_MS: u64 = 120_000;
+
+impl BrowseRequest {
+    /// Clamp client-supplied limits to the backend maxima.
+    pub fn clamp_limits(&mut self) {
+        self.page_size = self.page_size.clamp(1, MAX_PAGE_SIZE);
+        self.max_scan_messages = self.max_scan_messages.clamp(1, MAX_SCAN_MESSAGES);
+        self.max_scan_ms = self.max_scan_ms.clamp(1, MAX_SCAN_MS);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,31 +267,136 @@ pub fn clamp_offset(offset: i64, begin: i64, end: i64) -> i64 {
     offset.clamp(begin, end)
 }
 
-/// Sort messages preserving offset order within the same partition, merging across partitions by timestamp.
-pub fn sort_messages_for_sending(messages: &mut [KafkaMessageDto], descending: bool) {
-    messages.sort_by(|a, b| {
-        if a.partition == b.partition {
-            let oa = a.offset.parse::<i64>().unwrap_or(0);
-            let ob = b.offset.parse::<i64>().unwrap_or(0);
-            if descending {
-                ob.cmp(&oa)
-            } else {
-                oa.cmp(&ob)
-            }
-        } else {
-            let ta = a.timestamp_ms.parse::<i64>().unwrap_or(0);
-            let tb = b.timestamp_ms.parse::<i64>().unwrap_or(0);
-            if descending {
-                tb.cmp(&ta)
-            } else {
-                ta.cmp(&tb)
-            }
+/// Order messages for sending: offsets stay ordered within each partition, and partitions are
+/// interleaved by `(timestamp, partition, offset)` with a k-way merge (like kafbat's
+/// `MessagesProcessing`). Numbers are parsed once and the merge key is a total order, so this
+/// never panics. `descending` reverses both orders (newest first).
+pub fn sort_messages_for_sending(
+    messages: Vec<KafkaMessageDto>,
+    descending: bool,
+) -> Vec<KafkaMessageDto> {
+    if messages.len() < 2 {
+        return messages;
+    }
+    // partition -> [(offset, timestamp, index)]
+    let mut per_partition: BTreeMap<i32, Vec<(i64, i64, usize)>> = BTreeMap::new();
+    for (idx, m) in messages.iter().enumerate() {
+        let offset = m.offset.parse::<i64>().unwrap_or(0);
+        let ts = m.timestamp_ms.parse::<i64>().unwrap_or(0);
+        per_partition
+            .entry(m.partition)
+            .or_default()
+            .push((offset, ts, idx));
+    }
+    for list in per_partition.values_mut() {
+        list.sort_unstable_by_key(|&(offset, _, idx)| (offset, idx));
+        if descending {
+            list.reverse();
         }
-    });
+    }
+
+    let order = if descending {
+        merge_sorted_lists(
+            per_partition
+                .iter()
+                .map(|(&p, list)| {
+                    list.iter()
+                        .map(|&(o, ts, i)| ((ts, p, o), i))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+        )
+    } else {
+        merge_sorted_lists(
+            per_partition
+                .iter()
+                .map(|(&p, list)| {
+                    list.iter()
+                        .map(|&(o, ts, i)| (Reverse((ts, p, o)), i))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+        )
+    };
+
+    let mut slots: Vec<Option<KafkaMessageDto>> = messages.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .filter_map(|idx| slots.get_mut(idx).and_then(Option::take))
+        .collect()
 }
+
+/// K-way merge of lists that are each already in output order: repeatedly emits the head with
+/// the greatest key. Returns the payload indices in merged order.
+fn merge_sorted_lists<K: Ord + Copy>(lists: Vec<Vec<(K, usize)>>) -> Vec<usize> {
+    let total = lists.iter().map(Vec::len).sum();
+    let mut order = Vec::with_capacity(total);
+    let mut next = vec![0usize; lists.len()];
+    let mut heap: BinaryHeap<(K, usize)> = lists
+        .iter()
+        .enumerate()
+        .filter_map(|(li, list)| list.first().map(|&(key, _)| (key, li)))
+        .collect();
+    while let Some((_, li)) = heap.pop() {
+        let pos = next[li];
+        order.push(lists[li][pos].1);
+        next[li] = pos + 1;
+        if let Some(&(key, _)) = lists[li].get(pos + 1) {
+            heap.push((key, li));
+        }
+    }
+    order
+}
+
+/// Pause fetching one partition of the assigned set.
+fn pause_partition(consumer: &BaseConsumer<BrokerRewriteContext>, topic: &str, partition: i32) {
+    let mut tpl = TopicPartitionList::new();
+    tpl.add_partition(topic, partition);
+    let _ = consumer.pause(&tpl);
+}
+
+/// Partitions whose consumer POSITION already reached their end target (like kafbat's
+/// `RangePollingEmitter`). The position also moves past transaction markers and compaction
+/// gaps, which never surface as messages, so the end is detected without an idle timeout.
+fn partitions_at_end(
+    consumer: &BaseConsumer<BrokerRewriteContext>,
+    topic: &str,
+    end_targets: &HashMap<i32, i64>,
+) -> Vec<(i32, i64)> {
+    let Ok(positions) = consumer.position() else {
+        return Vec::new();
+    };
+    positions
+        .elements_for_topic(topic)
+        .into_iter()
+        .filter_map(|elem| match elem.offset() {
+            Offset::Offset(pos) => end_targets
+                .get(&elem.partition())
+                .filter(|&&target| pos >= target)
+                .map(|_| (elem.partition(), pos)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How long a poll loop may see no message before giving up on the partitions still active.
+/// The first fetch of a fresh consumer (connect + auth) gets more time.
+fn idle_limit(received_any: bool) -> Duration {
+    if received_any {
+        Duration::from_millis(1_250)
+    } else {
+        Duration::from_secs(5)
+    }
+}
+
+/// Interval at which poll loops check consumer positions while messages keep arriving.
+const POSITION_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Stream messages with batching (100ms or 500 msgs), Rust-side filtering, value truncation,
 /// per-cluster polling throttling, cursor tracking, and Pause/Cancel support.
+///
+/// The librdkafka calls in here (metadata, ListOffsets, `poll`) block: drive this future on a
+/// dedicated blocking thread (e.g. `spawn_blocking` + `block_on`), never on an async worker.
 #[allow(clippy::too_many_arguments)]
 pub async fn stream_messages<F>(
     handle: Arc<ClusterHandle>,
@@ -277,6 +404,7 @@ pub async fn stream_messages<F>(
     mut req: BrowseRequest,
     cursors: Arc<CursorStore>,
     schema_resolver: Option<Arc<dyn SchemaResolver>>,
+    wasm_plugins: Option<Arc<WasmSerdeRegistry>>,
     cancel: CancellationToken,
     paused: Arc<AtomicBool>,
     mut emit: F,
@@ -287,6 +415,7 @@ pub async fn stream_messages<F>(
         stream_id: stream_id.clone(),
         name: "Creating read-only browser consumer".to_string(),
     });
+    handle.touch();
 
     // Resolve cursor if provided
     if let Some(cid) = &req.cursor_id {
@@ -299,6 +428,12 @@ pub async fn stream_messages<F>(
                 .collect();
         }
     }
+    req.clamp_limits();
+
+    let decode_ctx = DecodeCtx {
+        schema_resolver: schema_resolver.as_deref(),
+        wasm_plugins: wasm_plugins.as_deref(),
+    };
 
     let filter = match CompiledFilter::compile(&req.filter) {
         Ok(f) => f,
@@ -353,7 +488,8 @@ pub async fn stream_messages<F>(
         name: format!("Resolving offsets for {} partitions", all_partitions.len()),
     });
 
-    // Discover real begin (using offsets_for_times(0) fallback to watermarks) and end offsets
+    // Discover real begin (offsets_for_times(0), falling back to the low watermark) and end
+    // offsets. Watermarks come from one batched ListOffsets per leader broker.
     let mut bounds: BTreeMap<i32, (i64, i64)> = BTreeMap::new();
     let mut ts_zero_tpl = TopicPartitionList::new();
     for &p in &all_partitions {
@@ -363,20 +499,27 @@ pub async fn stream_messages<F>(
         .offsets_for_times(ts_zero_tpl, Duration::from_secs(3))
         .ok();
 
-    for &p in &all_partitions {
-        if let Ok((low, high)) = consumer.fetch_watermarks(&req.topic, p, Duration::from_secs(3)) {
-            let real_low = offsets_for_zero
-                .as_ref()
-                .and_then(|tpl| tpl.find_partition(&req.topic, p))
-                .and_then(|elem| match elem.offset() {
-                    Offset::Offset(o) if o >= low && o <= high => Some(o),
-                    _ => None,
-                })
-                .unwrap_or(low);
+    let watermark_keys: Vec<(&str, i32)> = all_partitions
+        .iter()
+        .map(|&p| (req.topic.as_str(), p))
+        .collect();
+    let watermarks = fetch_watermarks_batch(&handle, &watermark_keys);
 
-            if req.mode == PollingMode::Tailing || real_low < high {
-                bounds.insert(p, (real_low, high));
-            }
+    for &p in &all_partitions {
+        let Some(&(low, high)) = watermarks.get(&(req.topic.clone(), p)) else {
+            continue;
+        };
+        let real_low = offsets_for_zero
+            .as_ref()
+            .and_then(|tpl| tpl.find_partition(&req.topic, p))
+            .and_then(|elem| match elem.offset() {
+                Offset::Offset(o) if o >= low && o <= high => Some(o),
+                _ => None,
+            })
+            .unwrap_or(low);
+
+        if req.mode == PollingMode::Tailing || real_low < high {
+            bounds.insert(p, (real_low, high));
         }
     }
 
@@ -397,6 +540,7 @@ pub async fn stream_messages<F>(
     let mut reached_scan_limit = false;
     let mut batch: Vec<KafkaMessageDto> = Vec::new();
     let mut last_flush = Instant::now();
+    let mut received_any = false;
 
     let is_backward = matches!(
         req.mode,
@@ -434,8 +578,6 @@ pub async fn stream_messages<F>(
         }
     }
 
-    let mut tracked_offsets: BTreeMap<i32, i64> = BTreeMap::new();
-
     if is_backward {
         // Backward per-partition stepping algorithm
         let mut current_to: BTreeMap<i32, i64> = BTreeMap::new();
@@ -453,6 +595,9 @@ pub async fn stream_messages<F>(
             current_to.insert(p, to);
         }
 
+        // Partitions whose step could not be finished on this page (no data within the idle
+        // limit, or cancelled). Their cursor is rewound and they are not stepped again.
+        let mut stalled: HashSet<i32> = HashSet::new();
         let mut collected: Vec<KafkaMessageDto> = Vec::new();
         while collected.len() < req.page_size && !cancel.is_cancelled() {
             if messages_consumed as usize >= req.max_scan_messages
@@ -465,6 +610,7 @@ pub async fn stream_messages<F>(
             let remaining = req.page_size.saturating_sub(collected.len());
             let step_bounds: Vec<(i32, i64, i64)> = current_to
                 .iter()
+                .filter(|&(p, _)| !stalled.contains(p))
                 .map(|(&p, &to)| (p, bounds[&p].0, to))
                 .collect();
             let ranges = compute_backward_ranges(&step_bounds, remaining);
@@ -473,12 +619,13 @@ pub async fn stream_messages<F>(
             }
 
             let mut tpl = TopicPartitionList::new();
+            let mut step_from: HashMap<i32, i64> = HashMap::new();
             let mut end_targets: HashMap<i32, i64> = HashMap::new();
             for &(p, from, to) in &ranges {
                 let _ = tpl.add_partition_offset(&req.topic, p, Offset::Offset(from));
+                step_from.insert(p, from);
                 end_targets.insert(p, to);
                 current_to.insert(p, from);
-                tracked_offsets.insert(p, from);
             }
             if let Err(e) = consumer.assign(&tpl) {
                 emit(MessageStreamEvent::Error {
@@ -488,64 +635,72 @@ pub async fn stream_messages<F>(
                 return;
             }
 
-            let mut active_parts = end_targets.len();
-            let mut idle_polls = 0usize;
+            let mut idle_since: Option<Instant> = None;
+            let mut last_position_check = Instant::now();
+            while !end_targets.is_empty() && !cancel.is_cancelled() {
+                let polled = consumer.poll(Duration::from_millis(80));
+                let idle = polled.is_none();
+                match polled {
+                    Some(Ok(msg)) => {
+                        received_any = true;
+                        idle_since = None;
+                        let p = msg.partition();
+                        let off = msg.offset();
+                        match end_targets.get(&p).copied() {
+                            Some(target_to) if off < target_to => {
+                                let payload_bytes = msg.payload().map(|b| b.len()).unwrap_or(0)
+                                    + msg.key().map(|b| b.len()).unwrap_or(0);
+                                bytes_consumed += payload_bytes as u64;
+                                messages_consumed += 1;
+                                handle.throttler.consume(payload_bytes as u64).await;
 
-            while active_parts > 0 && !cancel.is_cancelled() {
-                if let Some(res) = consumer.poll(Duration::from_millis(80)) {
-                    idle_polls = 0;
-                    match res {
-                        Ok(msg) => {
-                            let p = msg.partition();
-                            let off = msg.offset();
-                            let target_to = end_targets.get(&p).copied().unwrap_or(0);
-                            if off >= target_to {
-                                let mut pause_tpl = TopicPartitionList::new();
-                                pause_tpl.add_partition(&req.topic, p);
-                                let _ = consumer.pause(&pause_tpl);
-                                end_targets.remove(&p);
-                                active_parts = end_targets.len();
-                                continue;
-                            }
-
-                            let payload_bytes = msg.payload().map(|b| b.len()).unwrap_or(0)
-                                + msg.key().map(|b| b.len()).unwrap_or(0);
-                            bytes_consumed += payload_bytes as u64;
-                            messages_consumed += 1;
-                            handle.throttler.consume(payload_bytes as u64).await;
-
-                            let dto = decode_kafka_message(&msg, &req, schema_resolver.as_deref());
-                            match match_dto(&filter, &dto) {
-                                Ok(true) => {
-                                    matched_count += 1;
-                                    collected.push(dto);
+                                match decode_and_filter(&msg, &req, &decode_ctx, &filter) {
+                                    FilterOutcome::Matched(dto) => {
+                                        matched_count += 1;
+                                        collected.push(*dto);
+                                    }
+                                    FilterOutcome::Skipped => {}
+                                    FilterOutcome::FilterError => filter_apply_errors += 1,
                                 }
-                                Ok(false) => {}
-                                Err(_) => {
-                                    filter_apply_errors += 1;
+
+                                if off + 1 >= target_to {
+                                    pause_partition(&consumer, &req.topic, p);
+                                    end_targets.remove(&p);
                                 }
                             }
-
-                            if off + 1 >= target_to {
-                                let mut pause_tpl = TopicPartitionList::new();
-                                pause_tpl.add_partition(&req.topic, p);
-                                let _ = consumer.pause(&pause_tpl);
+                            // Past the step's range (e.g. compaction gap): this step is done.
+                            Some(_) => {
+                                pause_partition(&consumer, &req.topic, p);
                                 end_targets.remove(&p);
-                                active_parts = end_targets.len();
                             }
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "Poll error during backward browse");
+                            None => {}
                         }
                     }
-                } else {
-                    idle_polls += 1;
-                    if idle_polls > 12 {
+                    Some(Err(e)) => {
+                        tracing::warn!(error = %e, "Poll error during backward browse");
+                    }
+                    None => {}
+                }
+
+                if !end_targets.is_empty()
+                    && (idle || last_position_check.elapsed() >= POSITION_CHECK_INTERVAL)
+                {
+                    for (p, _) in partitions_at_end(&consumer, &req.topic, &end_targets) {
+                        pause_partition(&consumer, &req.topic, p);
+                        end_targets.remove(&p);
+                    }
+                    last_position_check = Instant::now();
+                }
+
+                if idle {
+                    let since = *idle_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= idle_limit(received_any) {
                         break;
                     }
                 }
 
                 if last_flush.elapsed() >= Duration::from_millis(150) {
+                    handle.touch();
                     emit_progress(
                         &mut emit,
                         &stream_id,
@@ -558,20 +713,49 @@ pub async fn stream_messages<F>(
                     last_flush = Instant::now();
                 }
             }
+
+            // Steps that did not reach their end: drop what this step read from them and
+            // rewind their cursor to the step's upper bound, so no message is ever skipped.
+            if !end_targets.is_empty() {
+                collected.retain(|m| {
+                    let unfinished_from = end_targets
+                        .get(&m.partition)
+                        .and(step_from.get(&m.partition))
+                        .copied();
+                    match unfinished_from {
+                        Some(from) => m.offset.parse::<i64>().is_ok_and(|o| o < from),
+                        None => true,
+                    }
+                });
+                for (&p, &to) in &end_targets {
+                    current_to.insert(p, to);
+                    stalled.insert(p);
+                }
+            }
         }
 
-        sort_messages_for_sending(&mut collected, true);
-        if collected.len() > req.page_size {
-            collected.truncate(req.page_size);
+        let mut to_send = sort_messages_for_sending(collected, true);
+        if to_send.len() > req.page_size {
+            // Newest first, offsets descending per partition: the overflow is the oldest
+            // messages of each partition. Resume the next page right above the newest of them.
+            for m in to_send.split_off(req.page_size) {
+                let off = m.offset.parse::<i64>().unwrap_or(0);
+                let resume = current_to.entry(m.partition).or_insert(off + 1);
+                if *resume <= off {
+                    *resume = off + 1;
+                }
+            }
         }
-        if !collected.is_empty() {
+        if !to_send.is_empty() {
             emit(MessageStreamEvent::Messages {
                 stream_id: stream_id.clone(),
-                messages: collected,
+                messages: to_send,
             });
         }
 
-        let has_more = current_to.iter().any(|(&p, &to)| to > bounds[&p].0);
+        let has_more = current_to
+            .iter()
+            .any(|(p, &to)| bounds.get(p).is_some_and(|&(begin, _)| to > begin));
         let next_cursor = if has_more {
             Some(cursors.save(StoredCursor {
                 topic: req.topic.clone(),
@@ -600,6 +784,8 @@ pub async fn stream_messages<F>(
     }
 
     // Forward & Tailing modes
+    let is_tailing = req.mode == PollingMode::Tailing;
+    let mut tracked_offsets: BTreeMap<i32, i64> = BTreeMap::new();
     let mut tpl = TopicPartitionList::new();
     let mut end_targets: HashMap<i32, i64> = HashMap::new();
     for (&p, &(begin, end)) in &bounds {
@@ -614,7 +800,7 @@ pub async fn stream_messages<F>(
             PollingMode::FromTimestamp => ts_offsets.get(&p).copied().unwrap_or(begin),
             _ => begin,
         };
-        if req.mode != PollingMode::Tailing && start_off >= end {
+        if !is_tailing && start_off >= end {
             continue;
         }
         let _ = tpl.add_partition_offset(&req.topic, p, Offset::Offset(start_off));
@@ -641,21 +827,23 @@ pub async fn stream_messages<F>(
 
     emit(MessageStreamEvent::Phase {
         stream_id: stream_id.clone(),
-        name: if req.mode == PollingMode::Tailing {
+        name: if is_tailing {
             "Live Tailing active".to_string()
         } else {
             "Polling messages".to_string()
         },
     });
 
-    let mut idle_polls = 0usize;
+    let mut idle_since: Option<Instant> = None;
+    let mut last_position_check = Instant::now();
     while !cancel.is_cancelled() {
         if paused.load(Ordering::Relaxed) {
+            handle.touch();
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         }
 
-        if req.mode != PollingMode::Tailing {
+        if !is_tailing {
             if matched_count as usize >= req.page_size {
                 break;
             }
@@ -670,9 +858,12 @@ pub async fn stream_messages<F>(
             }
         }
 
-        if let Some(res) = consumer.poll(Duration::from_millis(50)) {
-            idle_polls = 0;
-            if let Ok(msg) = res {
+        let polled = consumer.poll(Duration::from_millis(50));
+        let idle = polled.is_none();
+        match polled {
+            Some(Ok(msg)) => {
+                received_any = true;
+                idle_since = None;
                 let p = msg.partition();
                 let off = msg.offset();
                 tracked_offsets.insert(p, off + 1);
@@ -683,33 +874,43 @@ pub async fn stream_messages<F>(
                 messages_consumed += 1;
                 handle.throttler.consume(payload_bytes as u64).await;
 
-                let dto = decode_kafka_message(&msg, &req, schema_resolver.as_deref());
-                match match_dto(&filter, &dto) {
-                    Ok(true) => {
+                match decode_and_filter(&msg, &req, &decode_ctx, &filter) {
+                    FilterOutcome::Matched(dto) => {
                         matched_count += 1;
-                        batch.push(dto);
+                        batch.push(*dto);
                     }
-                    Ok(false) => {}
-                    Err(_) => {
-                        filter_apply_errors += 1;
-                    }
+                    FilterOutcome::Skipped => {}
+                    FilterOutcome::FilterError => filter_apply_errors += 1,
                 }
 
-                if req.mode != PollingMode::Tailing {
-                    if let Some(&target_end) = end_targets.get(&p) {
-                        if off + 1 >= target_end {
-                            let mut pause_tpl = TopicPartitionList::new();
-                            pause_tpl.add_partition(&req.topic, p);
-                            let _ = consumer.pause(&pause_tpl);
-                            end_targets.remove(&p);
-                        }
-                    }
+                if !is_tailing && end_targets.get(&p).is_some_and(|&end| off + 1 >= end) {
+                    pause_partition(&consumer, &req.topic, p);
+                    end_targets.remove(&p);
                 }
             }
-        } else {
-            idle_polls += 1;
-            if req.mode != PollingMode::Tailing && idle_polls > 25 {
-                break;
+            Some(Err(e)) => {
+                tracing::debug!(error = %e, "Poll error during forward browse");
+            }
+            None => {}
+        }
+
+        if !is_tailing {
+            if !end_targets.is_empty()
+                && (idle || last_position_check.elapsed() >= POSITION_CHECK_INTERVAL)
+            {
+                for (p, pos) in partitions_at_end(&consumer, &req.topic, &end_targets) {
+                    pause_partition(&consumer, &req.topic, p);
+                    end_targets.remove(&p);
+                    let next = tracked_offsets.entry(p).or_insert(pos);
+                    *next = (*next).max(pos);
+                }
+                last_position_check = Instant::now();
+            }
+            if idle {
+                let since = *idle_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= idle_limit(received_any) {
+                    break;
+                }
             }
         }
 
@@ -717,14 +918,15 @@ pub async fn stream_messages<F>(
         if batch.len() >= 500 || last_flush.elapsed() >= Duration::from_millis(100) {
             if !batch.is_empty() {
                 let mut to_send = std::mem::take(&mut batch);
-                if req.mode != PollingMode::Tailing {
-                    sort_messages_for_sending(&mut to_send, false);
+                if !is_tailing {
+                    to_send = sort_messages_for_sending(to_send, false);
                 }
                 emit(MessageStreamEvent::Messages {
                     stream_id: stream_id.clone(),
                     messages: to_send,
                 });
             }
+            handle.touch();
             emit_progress(
                 &mut emit,
                 &stream_id,
@@ -739,14 +941,13 @@ pub async fn stream_messages<F>(
     }
 
     if !batch.is_empty() {
-        sort_messages_for_sending(&mut batch, false);
         emit(MessageStreamEvent::Messages {
             stream_id: stream_id.clone(),
-            messages: batch,
+            messages: sort_messages_for_sending(batch, false),
         });
     }
 
-    let has_more = req.mode != PollingMode::Tailing
+    let has_more = !is_tailing
         && tracked_offsets
             .iter()
             .any(|(&p, &next_o)| bounds.get(&p).is_some_and(|&(_, end)| next_o < end));
@@ -777,6 +978,7 @@ pub async fn stream_messages<F>(
 }
 
 /// Fetch a single message in full (no truncation) by exact `(partition, offset)`.
+#[allow(clippy::too_many_arguments)]
 pub async fn get_message_full(
     handle: &ClusterHandle,
     topic: &str,
@@ -785,45 +987,45 @@ pub async fn get_message_full(
     key_serde: &str,
     value_serde: &str,
     schema_resolver: Option<&dyn SchemaResolver>,
+    wasm_plugins: Option<&WasmSerdeRegistry>,
 ) -> Result<KafkaMessageDto> {
-    let consumer = create_readonly_browser_consumer(handle, "read_uncommitted")?;
-    let mut tpl = TopicPartitionList::new();
-    tpl.add_partition_offset(topic, partition, Offset::Offset(offset))
-        .map_err(|e| KafkaUiError::Kafka(e.to_string()))?;
-    consumer
-        .assign(&tpl)
-        .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
-
-    let req = BrowseRequest {
-        topic: topic.to_string(),
-        mode: PollingMode::FromOffset,
-        page_size: 1,
-        partitions: vec![partition],
-        partition_offsets: BTreeMap::new(),
-        timestamp_ms: None,
-        cursor_id: None,
-        filter: MessageFilterSpec::default(),
-        key_serde: key_serde.to_string(),
-        value_serde: value_serde.to_string(),
-        isolation_level: "read_uncommitted".to_string(),
-        value_truncate_bytes: usize::MAX,
-        max_scan_messages: 10,
-        max_scan_ms: 5_000,
+    handle.touch();
+    let ctx = DecodeCtx {
+        schema_resolver,
+        wasm_plugins,
     };
+    // Consumer creation, assign and poll all block: keep them off the async workers.
+    crate::blocking::run_blocking(|| -> Result<KafkaMessageDto> {
+        let consumer = create_readonly_browser_consumer(handle, "read_uncommitted")?;
+        let mut tpl = TopicPartitionList::new();
+        tpl.add_partition_offset(topic, partition, Offset::Offset(offset))
+            .map_err(|e| KafkaUiError::Kafka(e.to_string()))?;
+        consumer
+            .assign(&tpl)
+            .map_err(|e| KafkaUiError::classify_rdkafka_error(&e))?;
 
-    for _ in 0..30 {
-        if let Some(Ok(msg)) = consumer.poll(Duration::from_millis(150)) {
-            if msg.offset() == offset {
-                return Ok(decode_kafka_message(&msg, &req, schema_resolver));
-            }
-            if msg.offset() > offset {
-                break;
+        for _ in 0..30 {
+            if let Some(Ok(msg)) = consumer.poll(Duration::from_millis(150)) {
+                if msg.offset() == offset {
+                    // Full, untruncated value with the regular (pretty-printing) decoders.
+                    return Ok(decode_kafka_message(
+                        &msg,
+                        topic,
+                        key_serde,
+                        value_serde,
+                        &ctx,
+                        false,
+                    ));
+                }
+                if msg.offset() > offset {
+                    break;
+                }
             }
         }
-    }
-    Err(KafkaUiError::Kafka(format!(
-        "Message not found at {topic}[{partition}]@{offset}"
-    )))
+        Err(KafkaUiError::Kafka(format!(
+            "Message not found at {topic}[{partition}]@{offset}"
+        )))
+    })
 }
 
 /// Export messages directly from Rust to JSON, JSONL, or CSV file (never routes large datasets through FE).
@@ -913,10 +1115,102 @@ fn emit_progress<F: FnMut(MessageStreamEvent)>(
     });
 }
 
-fn decode_kafka_message(
-    msg: &rdkafka::message::BorrowedMessage<'_>,
+/// Decoder dependencies shared by every message of a stream.
+struct DecodeCtx<'a> {
+    schema_resolver: Option<&'a dyn SchemaResolver>,
+    wasm_plugins: Option<&'a WasmSerdeRegistry>,
+}
+
+enum FilterOutcome {
+    /// Boxed: a DTO is far larger than the other variants.
+    Matched(Box<KafkaMessageDto>),
+    Skipped,
+    FilterError,
+}
+
+/// Decode one record, run the filter on the FULL decoded text, and only then truncate the
+/// value that is sent to the UI (so matches beyond `value_truncate_bytes` are not missed).
+fn decode_and_filter(
+    msg: &BorrowedMessage<'_>,
     req: &BrowseRequest,
-    schema_resolver: Option<&dyn SchemaResolver>,
+    ctx: &DecodeCtx<'_>,
+    filter: &CompiledFilter,
+) -> FilterOutcome {
+    let mut dto = decode_kafka_message(
+        msg,
+        &req.topic,
+        &req.key_serde,
+        &req.value_serde,
+        ctx,
+        true,
+    );
+    match match_dto(filter, &dto, msg.offset()) {
+        Ok(true) => {
+            truncate_value(&mut dto, req.value_truncate_bytes);
+            FilterOutcome::Matched(Box::new(dto))
+        }
+        Ok(false) => FilterOutcome::Skipped,
+        Err(_) => FilterOutcome::FilterError,
+    }
+}
+
+/// Truncate the value to at most `max_bytes` bytes on a UTF-8 character boundary.
+fn truncate_value(dto: &mut KafkaMessageDto, max_bytes: usize) {
+    if let Some(value) = dto.value.as_mut() {
+        if value.len() > max_bytes {
+            let mut end = max_bytes;
+            while end > 0 && !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            value.truncate(end);
+            value.shrink_to_fit();
+            dto.value_truncated = true;
+        }
+    }
+}
+
+/// Fast path for JSON values in the stream: validate without building a `serde_json::Value`
+/// and keep the producer's own (usually compact) text instead of pretty-printing it. The UI
+/// re-formats JSON itself (lossless-json). Returns `None` whenever the regular decoder chain
+/// must decide (other SerDes, Confluent wire format, Avro container, invalid JSON).
+fn decode_json_compact(serde_name: &str, topic: &str, bytes: &[u8]) -> Option<DecodedPayload> {
+    let effective = if serde_name == "auto" {
+        topic_bound_serde(topic).unwrap_or("auto")
+    } else {
+        serde_name
+    };
+    match effective {
+        "json" => {}
+        "auto" => {
+            if parse_confluent_wire_header(bytes).is_some() || bytes.starts_with(b"Obj\x01") {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<serde::de::IgnoredAny>(text).ok()?;
+    Some(DecodedPayload {
+        value: Some(text.to_string()),
+        format: PayloadFormat::Json,
+        serde_used: "json".to_string(),
+        schema_id: None,
+        warning: None,
+    })
+}
+
+/// Decode one record into a DTO with the FULL value (`value_truncated == false`).
+/// `compact_json` enables [`decode_json_compact`] for the value (stream path).
+fn decode_kafka_message(
+    msg: &BorrowedMessage<'_>,
+    topic: &str,
+    key_serde: &str,
+    value_serde: &str,
+    ctx: &DecodeCtx<'_>,
+    compact_json: bool,
 ) -> KafkaMessageDto {
     let (ts_ms, ts_type) = match msg.timestamp() {
         Timestamp::CreateTime(ms) => (ms, "CreateTime"),
@@ -927,39 +1221,31 @@ fn decode_kafka_message(
     let key_raw = msg.key();
     let val_raw = msg.payload();
 
+    // `protobuf_file` needs a local .proto registry, which the app does not hold yet.
     let key_ctx = SerdeContext {
-        topic: &req.topic,
+        topic,
         part: TargetPart::Key,
-        schema_resolver,
+        schema_resolver: ctx.schema_resolver,
         protobuf_local: None,
-        wasm_plugins: None,
+        wasm_plugins: ctx.wasm_plugins,
         uuid_msb_first: true,
     };
     let val_ctx = SerdeContext {
-        topic: &req.topic,
+        topic,
         part: TargetPart::Value,
-        schema_resolver,
+        schema_resolver: ctx.schema_resolver,
         protobuf_local: None,
-        wasm_plugins: None,
+        wasm_plugins: ctx.wasm_plugins,
         uuid_msb_first: true,
     };
 
-    let decoded_key = decode_bytes(&req.key_serde, key_raw, &key_ctx);
-    let decoded_val = decode_bytes(&req.value_serde, val_raw, &val_ctx);
-
-    let mut value_truncated = false;
-    let value_str = decoded_val.value.map(|s| {
-        if s.len() > req.value_truncate_bytes {
-            value_truncated = true;
-            let mut end = req.value_truncate_bytes;
-            while !s.is_char_boundary(end) && end > 0 {
-                end -= 1;
-            }
-            s[..end].to_string()
-        } else {
-            s
-        }
-    });
+    let decoded_key = decode_bytes(key_serde, key_raw, &key_ctx);
+    let compact = if compact_json {
+        val_raw.and_then(|b| decode_json_compact(value_serde, topic, b))
+    } else {
+        None
+    };
+    let decoded_val = compact.unwrap_or_else(|| decode_bytes(value_serde, val_raw, &val_ctx));
 
     let mut headers = Vec::new();
     let mut headers_size = 0usize;
@@ -1002,31 +1288,38 @@ fn decode_kafka_message(
         key_serde: decoded_key.serde_used,
         key_size: key_raw.map(|b| b.len()).unwrap_or(0),
         key_schema_id: decoded_key.schema_id,
-        value: value_str,
+        value: decoded_val.value,
         value_format: decoded_val.format,
         value_serde: decoded_val.serde_used,
         value_size: val_raw.map(|b| b.len()).unwrap_or(0),
         value_schema_id: decoded_val.schema_id,
-        value_truncated,
+        value_truncated: false,
         headers,
         headers_size,
         warning,
     }
 }
 
-fn match_dto(filter: &CompiledFilter, dto: &KafkaMessageDto) -> Result<bool> {
-    let hdr_pairs: Vec<(String, String)> = dto
-        .headers
-        .iter()
-        .map(|h| (h.key.clone(), h.value.clone().unwrap_or_default()))
-        .collect();
+fn match_dto(filter: &CompiledFilter, dto: &KafkaMessageDto, offset: i64) -> Result<bool> {
+    if filter.is_noop() {
+        return Ok(true);
+    }
+    // Borrowed header pairs, built only when the filter reads headers.
+    let headers: Vec<(&str, &str)> = if filter.uses_headers() {
+        dto.headers
+            .iter()
+            .map(|h| (h.key.as_str(), h.value.as_deref().unwrap_or("")))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let rec = FilterRecord {
         partition: dto.partition,
-        offset: dto.offset.parse::<i64>().unwrap_or(0),
+        offset,
         timestamp_ms: dto.timestamp_ms.parse::<i64>().unwrap_or(0),
         key_text: dto.key.as_deref(),
         value_text: dto.value.as_deref(),
-        headers: &hdr_pairs,
+        headers: &headers,
     };
     filter.matches(&rec)
 }
@@ -1035,6 +1328,66 @@ fn match_dto(filter: &CompiledFilter, dto: &KafkaMessageDto) -> Result<bool> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    fn dto(partition: i32, offset: i64, ts: i64) -> KafkaMessageDto {
+        KafkaMessageDto {
+            partition,
+            offset: offset.to_string(),
+            timestamp_ms: ts.to_string(),
+            timestamp_type: "CreateTime".to_string(),
+            key: None,
+            key_format: PayloadFormat::Null,
+            key_serde: "string".to_string(),
+            key_size: 0,
+            key_schema_id: None,
+            value: Some("é".repeat(10)),
+            value_format: PayloadFormat::Text,
+            value_serde: "string".to_string(),
+            value_size: 20,
+            value_schema_id: None,
+            value_truncated: false,
+            headers: Vec::new(),
+            headers_size: 0,
+            warning: None,
+        }
+    }
+
+    fn positions(msgs: &[KafkaMessageDto]) -> Vec<(i32, String)> {
+        msgs.iter().map(|m| (m.partition, m.offset.clone())).collect()
+    }
+
+    #[test]
+    fn sort_keeps_partition_order_and_merges_by_timestamp() {
+        let msgs = || vec![dto(0, 5, 100), dto(1, 1, 50), dto(0, 4, 200), dto(1, 2, 300)];
+        let asc = sort_messages_for_sending(msgs(), false);
+        let expected_asc = [(1, "1"), (0, "4"), (0, "5"), (1, "2")];
+        let expected_asc: Vec<(i32, String)> =
+            expected_asc.iter().map(|&(p, o)| (p, o.to_string())).collect();
+        assert_eq!(positions(&asc), expected_asc);
+
+        let desc = sort_messages_for_sending(msgs(), true);
+        let expected_desc = [(1, "2"), (0, "5"), (0, "4"), (1, "1")];
+        let expected_desc: Vec<(i32, String)> =
+            expected_desc.iter().map(|&(p, o)| (p, o.to_string())).collect();
+        assert_eq!(positions(&desc), expected_desc);
+    }
+
+    #[test]
+    fn truncate_value_respects_char_boundaries() {
+        let mut m = dto(0, 0, 0);
+        truncate_value(&mut m, 5);
+        assert_eq!(m.value.as_deref(), Some("éé"));
+        assert!(m.value_truncated);
+    }
+
+    #[test]
+    fn compact_json_fast_path_keeps_raw_text() {
+        let decoded = decode_json_compact("auto", "orders", br#" {"a": 1, "b": [1, 2]} "#).unwrap();
+        assert_eq!(decoded.value.as_deref(), Some(r#"{"a": 1, "b": [1, 2]}"#));
+        assert!(matches!(decoded.format, PayloadFormat::Json));
+        assert!(decode_json_compact("auto", "orders", b"not json").is_none());
+        assert!(decode_json_compact("string", "orders", b"{}").is_none());
+    }
 
     proptest! {
         #[test]

@@ -1,5 +1,5 @@
-import React from "react";
-import { useQuery } from "@tanstack/react-query";
+import React, { useRef } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
@@ -22,9 +22,16 @@ export const ClusterOverviewView: React.FC<Props> = ({ clusterView }) => {
   const cluster = clusterView.profile;
   const openTab = useAppStore((s) => s.openTab);
 
+  // Refresh sets this flag so the single refetch bypasses the backend snapshot cache.
+  const forceRefreshRef = useRef(false);
   const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ["overview", cluster.id],
-    queryFn: () => api.getClusterOverview(cluster.id, false),
+    queryFn: () => {
+      const forceRefresh = forceRefreshRef.current;
+      forceRefreshRef.current = false;
+      return api.getClusterOverview(cluster.id, forceRefresh);
+    },
+    placeholderData: keepPreviousData,
   });
 
   return (
@@ -51,7 +58,10 @@ export const ClusterOverviewView: React.FC<Props> = ({ clusterView }) => {
           </p>
         </div>
         <button
-          onClick={() => api.getClusterOverview(cluster.id, true).then(() => refetch())}
+          onClick={() => {
+            forceRefreshRef.current = true;
+            void refetch();
+          }}
           disabled={isFetching}
           className="flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs hover:bg-muted"
         >

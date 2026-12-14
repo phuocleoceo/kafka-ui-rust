@@ -43,16 +43,104 @@ pub struct FilterRecord<'a> {
     pub timestamp_ms: i64,
     pub key_text: Option<&'a str>,
     pub value_text: Option<&'a str>,
-    pub headers: &'a [(String, String)],
+    /// Borrowed `(header key, header value as text)` pairs.
+    pub headers: &'a [(&'a str, &'a str)],
+}
+
+/// The `record.*` fields a CEL expression may read. Only these are built per message, so a
+/// filter such as `record.offset > 10` never parses the key/value JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CelFields {
+    key: bool,
+    value: bool,
+    key_text: bool,
+    value_text: bool,
+    headers: bool,
+}
+
+impl CelFields {
+    const ALL: Self = Self {
+        key: true,
+        value: true,
+        key_text: true,
+        value_text: true,
+        headers: true,
+    };
+
+    const NONE: Self = Self {
+        key: false,
+        value: false,
+        key_text: false,
+        value_text: false,
+        headers: false,
+    };
+
+    /// Conservative token scan of the expression source. Every identifier-like word counts,
+    /// including words inside string literals (so `record["value"]` is seen). If `record` is
+    /// used other than as `record.<field>` or `record["<field>"]` (e.g. passed whole to a
+    /// function or macro), every field is built.
+    fn scan(expr: &str) -> Self {
+        let bytes = expr.as_bytes();
+        let mut fields = Self::NONE;
+        let mut i = 0;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if !(c.is_ascii_alphabetic() || c == b'_') {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            match &expr[start..i] {
+                "key" => fields.key = true,
+                "value" => fields.value = true,
+                "keyAsText" => fields.key_text = true,
+                "valueAsText" => fields.value_text = true,
+                "headers" => fields.headers = true,
+                "record" if !is_field_access(&bytes[i..]) => return Self::ALL,
+                _ => {}
+            }
+        }
+        fields
+    }
+}
+
+/// `true` when `rest` (the text right after `record`) starts with `.` or `[` + a string literal.
+fn is_field_access(rest: &[u8]) -> bool {
+    let mut it = rest.iter().copied().skip_while(u8::is_ascii_whitespace);
+    match it.next() {
+        Some(b'.') => true,
+        Some(b'[') => matches!(
+            it.find(|c| !c.is_ascii_whitespace()),
+            Some(b'"') | Some(b'\'')
+        ),
+        _ => false,
+    }
+}
+
+pub enum SubstringMatcher {
+    /// Plain `str::contains` on each needle (original + JSON `\uXXXX`-escaped variants).
+    CaseSensitive(Vec<String>),
+    /// One case-insensitive regex over the escaped needles, compiled once, so haystacks are
+    /// never lowercased (copied) per message.
+    CaseInsensitive(Regex),
+}
+
+impl SubstringMatcher {
+    fn is_match(&self, haystack: &str) -> bool {
+        match self {
+            Self::CaseSensitive(needles) => needles.iter().any(|n| haystack.contains(n.as_str())),
+            Self::CaseInsensitive(re) => re.is_match(haystack),
+        }
+    }
 }
 
 pub enum CompiledFilter {
     None,
     Substring {
-        raw: String,
-        escaped_lower: String,
-        escaped_upper: String,
-        case_sensitive: bool,
+        matcher: SubstringMatcher,
         search_key: bool,
         search_value: bool,
         search_headers: bool,
@@ -65,6 +153,7 @@ pub enum CompiledFilter {
     },
     Cel {
         program: Program,
+        fields: CelFields,
     },
 }
 
@@ -80,26 +169,29 @@ impl CompiledFilter {
             FilterMode::Substring => {
                 // Match both original Unicode string AND JSON-escaped `\uXXXX` (lowercase & uppercase)
                 // Critical for Vietnamese / non-ASCII payloads escaped by Java/Python JSON producers.
-                let escaped_lower = json_escape_non_ascii(expr, false);
-                let escaped_upper = json_escape_non_ascii(expr, true);
-                let raw = if spec.case_sensitive {
-                    expr.to_string()
+                let mut needles = vec![expr.to_string()];
+                for escaped in [
+                    json_escape_non_ascii(expr, false),
+                    json_escape_non_ascii(expr, true),
+                ] {
+                    if !needles.contains(&escaped) {
+                        needles.push(escaped);
+                    }
+                }
+                let matcher = if spec.case_sensitive {
+                    SubstringMatcher::CaseSensitive(needles)
                 } else {
-                    expr.to_lowercase()
+                    let alternation = needles
+                        .iter()
+                        .map(|n| regex::escape(n))
+                        .collect::<Vec<_>>()
+                        .join("|");
+                    let re = Regex::new(&format!("(?i:{alternation})"))
+                        .map_err(|e| KafkaUiError::Filter(e.to_string()))?;
+                    SubstringMatcher::CaseInsensitive(re)
                 };
                 Ok(Self::Substring {
-                    raw,
-                    escaped_lower: if spec.case_sensitive {
-                        escaped_lower
-                    } else {
-                        escaped_lower.to_lowercase()
-                    },
-                    escaped_upper: if spec.case_sensitive {
-                        escaped_upper
-                    } else {
-                        escaped_upper.to_lowercase()
-                    },
-                    case_sensitive: spec.case_sensitive,
+                    matcher,
                     search_key: spec.search_key,
                     search_value: spec.search_value,
                     search_headers: spec.search_headers,
@@ -122,8 +214,25 @@ impl CompiledFilter {
             FilterMode::Cel => {
                 let program = Program::compile(expr)
                     .map_err(|e| KafkaUiError::Filter(format!("CEL syntax error: {e}")))?;
-                Ok(Self::Cel { program })
+                let fields = CelFields::scan(expr);
+                Ok(Self::Cel { program, fields })
             }
+        }
+    }
+
+    /// `true` when every record matches (no filter configured).
+    pub fn is_noop(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// Whether `matches` reads `FilterRecord::headers` (callers can skip building them).
+    pub fn uses_headers(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Substring { search_headers, .. } | Self::Regex { search_headers, .. } => {
+                *search_headers
+            }
+            Self::Cel { fields, .. } => fields.headers,
         }
     }
 
@@ -131,34 +240,19 @@ impl CompiledFilter {
         match self {
             Self::None => Ok(true),
             Self::Substring {
-                raw,
-                escaped_lower,
-                escaped_upper,
-                case_sensitive,
+                matcher,
                 search_key,
                 search_value,
                 search_headers,
             } => {
-                let check = |haystack: &str| -> bool {
-                    if *case_sensitive {
-                        haystack.contains(raw.as_str())
-                            || haystack.contains(escaped_lower.as_str())
-                            || haystack.contains(escaped_upper.as_str())
-                    } else {
-                        let lower = haystack.to_lowercase();
-                        lower.contains(raw.as_str())
-                            || lower.contains(escaped_lower.as_str())
-                            || lower.contains(escaped_upper.as_str())
-                    }
-                };
-
+                let check = |haystack: &str| matcher.is_match(haystack);
                 if *search_key && record.key_text.is_some_and(check) {
                     return Ok(true);
                 }
                 if *search_value && record.value_text.is_some_and(check) {
                     return Ok(true);
                 }
-                if *search_headers && record.headers.iter().any(|(k, v)| check(k) || check(v)) {
+                if *search_headers && record.headers.iter().any(|&(k, v)| check(k) || check(v)) {
                     return Ok(true);
                 }
                 Ok(false)
@@ -179,78 +273,76 @@ impl CompiledFilter {
                     && record
                         .headers
                         .iter()
-                        .any(|(k, v)| regex.is_match(k) || regex.is_match(v))
+                        .any(|&(k, v)| regex.is_match(k) || regex.is_match(v))
                 {
                     return Ok(true);
                 }
                 Ok(false)
             }
-            Self::Cel { program } => evaluate_cel(program, record),
+            Self::Cel { program, fields } => evaluate_cel(program, *fields, record),
         }
     }
+}
+
+type CelKey = cel_interpreter::objects::Key;
+
+fn cel_key(name: &str) -> CelKey {
+    CelKey::String(Arc::new(name.to_string()))
 }
 
 /// Evaluate CEL expression with message record variables:
 /// `record.key`, `record.value` (parsed JSON if valid else string),
 /// `record.keyAsText`, `record.valueAsText`, `record.headers`,
 /// `record.partition`, `record.offset`, `record.timestampMs`.
-fn evaluate_cel(program: &Program, record: &FilterRecord<'_>) -> Result<bool> {
-    let mut rec_map: HashMap<cel_interpreter::objects::Key, CelValue> = HashMap::new();
+/// Only the fields the expression references (see [`CelFields`]) are built.
+fn evaluate_cel(program: &Program, fields: CelFields, record: &FilterRecord<'_>) -> Result<bool> {
+    let mut rec_map: HashMap<CelKey, CelValue> = HashMap::with_capacity(8);
 
-    let key_text = record.key_text.unwrap_or("");
-    let val_text = record.value_text.unwrap_or("");
-
-    let key_dyn = record
-        .key_text
-        .map(parse_json_or_string_to_cel)
-        .unwrap_or(CelValue::Null);
-    let val_dyn = record
-        .value_text
-        .map(parse_json_or_string_to_cel)
-        .unwrap_or(CelValue::Null);
-
-    let mut headers_map: HashMap<cel_interpreter::objects::Key, CelValue> = HashMap::new();
-    for (k, v) in record.headers {
-        headers_map.insert(
-            cel_interpreter::objects::Key::String(Arc::new(k.clone())),
-            CelValue::String(Arc::new(v.clone())),
+    if fields.key {
+        let key_dyn = record
+            .key_text
+            .map(parse_json_or_string_to_cel)
+            .unwrap_or(CelValue::Null);
+        rec_map.insert(cel_key("key"), key_dyn);
+    }
+    if fields.value {
+        let val_dyn = record
+            .value_text
+            .map(parse_json_or_string_to_cel)
+            .unwrap_or(CelValue::Null);
+        rec_map.insert(cel_key("value"), val_dyn);
+    }
+    if fields.key_text {
+        let key_text = record.key_text.unwrap_or("");
+        rec_map.insert(
+            cel_key("keyAsText"),
+            CelValue::String(Arc::new(key_text.to_string())),
         );
     }
-
-    rec_map.insert(
-        cel_interpreter::objects::Key::String(Arc::new("key".to_string())),
-        key_dyn,
-    );
-    rec_map.insert(
-        cel_interpreter::objects::Key::String(Arc::new("value".to_string())),
-        val_dyn,
-    );
-    rec_map.insert(
-        cel_interpreter::objects::Key::String(Arc::new("keyAsText".to_string())),
-        CelValue::String(Arc::new(key_text.to_string())),
-    );
-    rec_map.insert(
-        cel_interpreter::objects::Key::String(Arc::new("valueAsText".to_string())),
-        CelValue::String(Arc::new(val_text.to_string())),
-    );
-    rec_map.insert(
-        cel_interpreter::objects::Key::String(Arc::new("headers".to_string())),
-        CelValue::Map(cel_interpreter::objects::Map {
-            map: Arc::new(headers_map),
-        }),
-    );
-    rec_map.insert(
-        cel_interpreter::objects::Key::String(Arc::new("partition".to_string())),
-        CelValue::Int(record.partition as i64),
-    );
-    rec_map.insert(
-        cel_interpreter::objects::Key::String(Arc::new("offset".to_string())),
-        CelValue::Int(record.offset),
-    );
-    rec_map.insert(
-        cel_interpreter::objects::Key::String(Arc::new("timestampMs".to_string())),
-        CelValue::Int(record.timestamp_ms),
-    );
+    if fields.value_text {
+        let val_text = record.value_text.unwrap_or("");
+        rec_map.insert(
+            cel_key("valueAsText"),
+            CelValue::String(Arc::new(val_text.to_string())),
+        );
+    }
+    if fields.headers {
+        let headers_map: HashMap<CelKey, CelValue> = record
+            .headers
+            .iter()
+            .map(|&(k, v)| (cel_key(k), CelValue::String(Arc::new(v.to_string()))))
+            .collect();
+        rec_map.insert(
+            cel_key("headers"),
+            CelValue::Map(cel_interpreter::objects::Map {
+                map: Arc::new(headers_map),
+            }),
+        );
+    }
+    let partition = i64::from(record.partition);
+    rec_map.insert(cel_key("partition"), CelValue::Int(partition));
+    rec_map.insert(cel_key("offset"), CelValue::Int(record.offset));
+    rec_map.insert(cel_key("timestampMs"), CelValue::Int(record.timestamp_ms));
 
     let mut ctx = Context::default();
     ctx.add_variable_from_value(
@@ -353,13 +445,17 @@ pub fn test_filter_on_sample(
             error: Some(e.to_string()),
         },
         Ok(compiled) => {
+            let headers: Vec<(&str, &str)> = sample_headers
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
             let rec = FilterRecord {
                 partition: 0,
                 offset: 0,
                 timestamp_ms: chrono::Utc::now().timestamp_millis(),
                 key_text: sample_key,
                 value_text: sample_value,
-                headers: sample_headers,
+                headers: &headers,
             };
             match compiled.matches(&rec) {
                 Ok(m) => TestFilterResult {
@@ -411,7 +507,7 @@ mod tests {
             ..Default::default()
         };
         let compiled = CompiledFilter::compile(&spec).unwrap();
-        let headers = vec![("region".to_string(), "ap-southeast-1".to_string())];
+        let headers = vec![("region", "ap-southeast-1")];
         let rec = FilterRecord {
             partition: 2,
             offset: 42,
@@ -440,5 +536,39 @@ mod tests {
             headers: &[],
         };
         assert!(compiled.matches(&rec).is_err());
+    }
+
+    #[test]
+    fn cel_fields_scan_is_conservative() {
+        assert_eq!(CelFields::scan("record.offset > 10"), CelFields::NONE);
+        let f = CelFields::scan(r#"record["value"].a == 1 && record.headers["x"] == "y""#);
+        assert!(f.value && f.headers && !f.key && !f.key_text && !f.value_text);
+        assert_eq!(CelFields::scan("size(record) > 0"), CelFields::ALL);
+    }
+
+    #[test]
+    fn substring_case_insensitive_matches_without_lowercasing_haystack() {
+        let mut spec = MessageFilterSpec {
+            mode: FilterMode::Substring,
+            expression: "Failed".to_string(),
+            case_sensitive: false,
+            search_key: true,
+            search_value: true,
+            search_headers: true,
+        };
+        let rec = FilterRecord {
+            partition: 0,
+            offset: 1,
+            timestamp_ms: 0,
+            key_text: None,
+            value_text: Some(r#"{"status":"FAILED (a+b)"}"#),
+            headers: &[],
+        };
+        assert!(CompiledFilter::compile(&spec).unwrap().matches(&rec).unwrap());
+        spec.case_sensitive = true;
+        assert!(!CompiledFilter::compile(&spec).unwrap().matches(&rec).unwrap());
+        spec.expression = "(a+b)".to_string();
+        spec.case_sensitive = false;
+        assert!(CompiledFilter::compile(&spec).unwrap().matches(&rec).unwrap());
     }
 }

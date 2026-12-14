@@ -1,7 +1,7 @@
 use kafka_core::consumer_groups::{
-    delete_consumer_group, describe_consumer_group, list_consumer_groups,
-    reset_consumer_group_offsets, ConsumerGroupDetails, ConsumerGroupSummary, ResetOffsetsRequest,
-    ResetOffsetsResult,
+    consumer_groups_lag, delete_consumer_group, describe_consumer_group, list_consumer_groups,
+    reset_consumer_group_offsets, ConsumerGroupDetails, ConsumerGroupLag, ConsumerGroupSummary,
+    ResetOffsetsRequest, ResetOffsetsResult,
 };
 use tauri::State;
 
@@ -11,9 +11,25 @@ use crate::state::{map_err, AppState, CmdResult};
 pub async fn list_consumer_groups_cmd(
     state: State<'_, AppState>,
     cluster_id: String,
+    force_refresh: Option<bool>,
 ) -> CmdResult<Vec<ConsumerGroupSummary>> {
     let handle = state.cluster_handle(&cluster_id).map_err(map_err)?;
-    list_consumer_groups(&handle).await.map_err(map_err)
+    list_consumer_groups(&handle, force_refresh.unwrap_or(false))
+        .await
+        .map_err(map_err)
+}
+
+/// Members / topics / lag for the visible page of the group list (max 200 groups).
+#[tauri::command]
+pub async fn consumer_groups_lag_cmd(
+    state: State<'_, AppState>,
+    cluster_id: String,
+    group_ids: Vec<String>,
+) -> CmdResult<Vec<ConsumerGroupLag>> {
+    let handle = state.cluster_handle(&cluster_id).map_err(map_err)?;
+    consumer_groups_lag(&handle, &group_ids)
+        .await
+        .map_err(map_err)
 }
 
 #[tauri::command]
