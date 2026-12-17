@@ -111,7 +111,7 @@ export const EcosystemView: React.FC<Props> = ({ clusterView }) => {
                     {entitiesQ.data?.map((e) => (
                       <span
                         key={e.name}
-                        className="rounded border border-border bg-background px-2 py-1 font-mono text-[11px]"
+                        className="rounded border border-border bg-background px-2 py-1 text-[11px]"
                       >
                         <strong className="text-primary">{e.kind}</strong> {e.name} → {e.topic}
                       </span>
@@ -124,7 +124,7 @@ export const EcosystemView: React.FC<Props> = ({ clusterView }) => {
                     rows={5}
                     value={sql}
                     onChange={(e) => setSql(e.target.value)}
-                    className="w-full rounded border border-border bg-card p-3 font-mono"
+                    className="w-full rounded border border-border bg-card p-3"
                   />
                   <div className="flex gap-2">
                     <button
@@ -144,7 +144,7 @@ export const EcosystemView: React.FC<Props> = ({ clusterView }) => {
                 </div>
 
                 {ksqlResult && (
-                  <pre className="max-h-72 overflow-auto rounded border border-border bg-card p-3 font-mono text-[11px]">
+                  <pre className="max-h-72 overflow-auto rounded border border-border bg-card p-3 text-[11px]">
                     {ksqlResult.rawResponse ?? JSON.stringify(ksqlResult.rows, null, 2)}
                   </pre>
                 )}
@@ -165,7 +165,7 @@ export const EcosystemView: React.FC<Props> = ({ clusterView }) => {
                   <input
                     value={promql}
                     onChange={(e) => setPromql(e.target.value)}
-                    className="flex-1 rounded border border-border bg-background px-3 py-1.5 font-mono"
+                    className="flex-1 rounded border border-border bg-background px-3 py-1.5"
                   />
                   <button
                     onClick={runPromql}
@@ -190,7 +190,7 @@ export const EcosystemView: React.FC<Props> = ({ clusterView }) => {
                       .join(" ");
                     return (
                       <div key={i} className="rounded-lg border border-border bg-card p-4">
-                        <div className="mb-2 font-mono text-[11px] text-muted-foreground">
+                        <div className="mb-2 text-[11px] text-muted-foreground">
                           {JSON.stringify(series.metric)} (min={min.toFixed(2)}, max={max.toFixed(2)})
                         </div>
                         <svg viewBox="0 0 560 120" className="h-28 w-full">

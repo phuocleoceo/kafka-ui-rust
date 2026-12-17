@@ -156,7 +156,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
                 setCompareVersion("");
                 setSampleOutput(null);
               }}
-              className={`cursor-pointer truncate px-3 py-2 font-mono ${
+              className={`cursor-pointer truncate px-3 py-2 ${
                 selectedSubject === s ? "bg-primary/15 text-foreground" : "hover:bg-muted/35"
               }`}
             >
@@ -186,7 +186,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="font-mono text-sm font-semibold">{selectedSubject}</h2>
+                <h2 className="text-sm font-semibold">{selectedSubject}</h2>
                 {schemaQ.data && (
                   <div className="mt-1 text-muted-foreground">
                     Schema ID: <strong className="text-foreground">#{schemaQ.data.id}</strong> · Type:{" "}
@@ -278,7 +278,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
                   <div className="mb-1 text-[11px] font-semibold text-muted-foreground">
                     Version {schemaQ.data.version} (ID #{schemaQ.data.id})
                   </div>
-                  <pre className="max-h-[420px] overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-[11px]">
+                  <pre className="max-h-[420px] overflow-auto rounded-lg border border-border bg-card p-3 text-[11px]">
                     {schemaText}
                   </pre>
                 </div>
@@ -287,7 +287,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
                     <div className="mb-1 text-[11px] font-semibold text-muted-foreground">
                       Compare Version {compareSchemaQ.data.version} (ID #{compareSchemaQ.data.id})
                     </div>
-                    <pre className="max-h-[420px] overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-[11px]">
+                    <pre className="max-h-[420px] overflow-auto rounded-lg border border-border bg-card p-3 text-[11px]">
                       {compareText}
                     </pre>
                   </div>
@@ -298,7 +298,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
             {sampleOutput && (
               <div>
                 <div className="mb-1 font-semibold text-primary">Generated Sample Payload</div>
-                <pre className="rounded-lg border border-primary/30 bg-card p-3 font-mono text-[11px]">
+                <pre className="rounded-lg border border-primary/30 bg-card p-3 text-[11px]">
                   {sampleOutput}
                 </pre>
               </div>
@@ -322,7 +322,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
                 value={newSubject}
                 onChange={(e) => setNewSubject(e.target.value)}
                 placeholder="orders-value"
-                className="col-span-2 rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                className="col-span-2 rounded border border-border bg-background px-2.5 py-1.5"
               />
               <select
                 value={newType}
@@ -338,7 +338,7 @@ export const SchemaRegistryView: React.FC<Props> = ({ clusterView }) => {
               rows={10}
               value={newSchema}
               onChange={(e) => setNewSchema(e.target.value)}
-              className="w-full rounded border border-border bg-background p-2.5 font-mono"
+              className="w-full rounded border border-border bg-background p-2.5"
             />
             <div className="flex justify-between">
               <button

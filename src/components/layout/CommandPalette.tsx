@@ -145,7 +145,7 @@ export const CommandPalette: React.FC<Props> = ({ clusters, onOpenAddCluster }) 
                     <HardDrive className="h-3.5 w-3.5 text-muted-foreground" />
                     {c.profile.name}
                   </span>
-                  <span className="font-mono text-[10px] uppercase text-muted-foreground">
+                  <span className="text-[10px] uppercase text-muted-foreground">
                     {c.profile.environment}
                   </span>
                 </Command.Item>

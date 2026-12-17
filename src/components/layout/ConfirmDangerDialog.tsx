@@ -72,7 +72,7 @@ export const ConfirmDangerDialog: React.FC<Props> = ({
 
         <div className="mt-4">
           <label className="block text-xs text-muted-foreground">
-            Type <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-rose-400">{confirmTarget}</code> to confirm:
+            Type <code className="rounded bg-muted px-1.5 py-0.5 text-rose-400">{confirmTarget}</code> to confirm:
           </label>
           <input
             type="text"
@@ -80,7 +80,7 @@ export const ConfirmDangerDialog: React.FC<Props> = ({
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
             placeholder={confirmTarget}
-            className="mt-1.5 w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-xs outline-none focus:border-rose-500"
+            className="mt-1.5 w-full rounded-md border border-border bg-background px-3 py-1.5 text-xs outline-none focus:border-rose-500"
           />
         </div>
 

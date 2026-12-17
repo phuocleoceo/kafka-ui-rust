@@ -268,7 +268,7 @@ export const TopicsListView: React.FC<Props> = ({
                     }`}
                   />
                 </td>
-                <td className="py-2 pr-4 font-mono font-medium">
+                <td className="py-2 pr-4 font-medium">
                   {topic.name}
                   {topic.isInternal && (
                     <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
@@ -276,9 +276,9 @@ export const TopicsListView: React.FC<Props> = ({
                     </span>
                   )}
                 </td>
-                <td className="py-2 pr-4 font-mono">{topic.partitionCount}</td>
-                <td className="py-2 pr-4 font-mono">{topic.replicationFactor}</td>
-                <td className="py-2 pr-4 font-mono text-muted-foreground">
+                <td className="py-2 pr-4">{topic.partitionCount}</td>
+                <td className="py-2 pr-4">{topic.replicationFactor}</td>
+                <td className="py-2 pr-4 text-muted-foreground">
                   ~{Number(topic.estimatedMessages).toLocaleString()}
                 </td>
                 <td className="py-2">
@@ -298,7 +298,7 @@ export const TopicsListView: React.FC<Props> = ({
         </table>
         {sortedTopics.length > PAGE_SIZE && (
           <div className="flex items-center justify-end gap-2 py-3 text-xs text-muted-foreground">
-            <span className="font-mono">
+            <span>
               {(safePage * PAGE_SIZE + 1).toLocaleString()}–
               {Math.min((safePage + 1) * PAGE_SIZE, sortedTopics.length).toLocaleString()} /{" "}
               {sortedTopics.length.toLocaleString()}
@@ -312,7 +312,7 @@ export const TopicsListView: React.FC<Props> = ({
             >
               ‹
             </button>
-            <span className="font-mono">
+            <span>
               {safePage + 1} / {pageCount}
             </span>
             <button
@@ -345,7 +345,7 @@ export const TopicsListView: React.FC<Props> = ({
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="orders.events.v1"
-                className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -388,7 +388,7 @@ export const TopicsListView: React.FC<Props> = ({
                 <input
                   value={newRetentionMs}
                   onChange={(e) => setNewRetentionMs(e.target.value)}
-                  className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                  className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5"
                 />
               </div>
             </div>

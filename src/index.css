@@ -1,5 +1,15 @@
 @import "tailwindcss";
 
+/*
+ * Single app-wide font: the UI font (menus, buttons, ...) is also used for
+ * code, payloads, inputs and tables. Tailwind's mono stack and the browser's
+ * default monospace for <pre>/<code>/<kbd>/<samp> are pointed at the same font.
+ */
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  --font-mono: var(--font-sans);
+}
+
 @layer base {
   :root {
     color-scheme: light;
@@ -36,9 +46,20 @@
   body {
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    font-family: var(--font-sans);
     font-size: 13px;
     overflow: hidden;
+  }
+
+  pre,
+  code,
+  kbd,
+  samp,
+  input,
+  textarea,
+  select,
+  button {
+    font-family: inherit;
   }
 
   button:not(:disabled),

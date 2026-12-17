@@ -59,7 +59,7 @@ export const ShortcutsModal: React.FC = () => {
               className="flex items-center justify-between rounded border border-border/60 bg-background/60 px-3 py-2 text-xs"
             >
               <span className="text-muted-foreground">{s.desc}</span>
-              <kbd className="rounded border border-border bg-muted px-2 py-0.5 font-mono text-[11px]">
+              <kbd className="rounded border border-border bg-muted px-2 py-0.5 text-[11px]">
                 {s.keys}
               </kbd>
             </div>

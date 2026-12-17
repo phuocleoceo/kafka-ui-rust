@@ -542,7 +542,7 @@ export const MessageBrowserView: React.FC<Props> = ({
             value={offsetInput}
             onChange={(e) => setOffsetInput(e.target.value)}
             placeholder="Offset"
-            className="w-24 rounded border border-border bg-background px-2 py-1 font-mono"
+            className="w-24 rounded border border-border bg-background px-2 py-1"
           />
         )}
 
@@ -676,7 +676,7 @@ export const MessageBrowserView: React.FC<Props> = ({
               ? 'record.value.status == "FAILED" && record.headers["region"] == "ap-southeast-1"'
               : "Filter key, value, or headers..."
           }
-          className="flex-1 min-w-[240px] rounded border border-border bg-background px-2.5 py-1 font-mono outline-none focus:border-primary"
+          className="flex-1 min-w-[240px] rounded border border-border bg-background px-2.5 py-1 outline-none focus:border-primary"
         />
         <button
           onClick={handleTestFilter}
@@ -777,7 +777,7 @@ export const MessageBrowserView: React.FC<Props> = ({
                 }}
                 className="px-2 py-0.5 hover:bg-muted"
               >
-                <span className="mr-1 font-mono text-[10px] uppercase text-muted-foreground">
+                <span className="mr-1 text-[10px] uppercase text-muted-foreground">
                   {sf.filterType}
                 </span>
                 {sf.name}
@@ -849,7 +849,7 @@ export const MessageBrowserView: React.FC<Props> = ({
                     height: `${vRow.size}px`,
                     transform: `translateY(${vRow.start}px)`,
                   }}
-                  className={`grid cursor-pointer grid-cols-[60px_90px_145px_150px_1fr] items-center border-b border-border/40 px-3 font-mono text-[11px] ${
+                  className={`grid cursor-pointer grid-cols-[60px_90px_145px_150px_1fr] items-center border-b border-border/40 px-3 text-[11px] ${
                     isSelected ? "bg-primary/15" : "hover:bg-muted/35"
                   }`}
                 >
@@ -959,7 +959,7 @@ export const MessageBrowserView: React.FC<Props> = ({
               <input
                 value={replayTargetTopic}
                 onChange={(e) => setReplayTargetTopic(e.target.value)}
-                className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -1056,7 +1056,7 @@ const MessageInspector = memo(function MessageInspector({
       />
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-mono font-semibold truncate">
+          <span className="font-semibold truncate">
             P{msg.partition} @ {msg.offset}
           </span>
           <span className="hidden xl:inline text-[10px] text-muted-foreground">
@@ -1118,15 +1118,15 @@ const MessageInspector = memo(function MessageInspector({
         )}
 
         <div className="grid grid-cols-2 gap-1.5 rounded border border-border/60 bg-background/60 p-2 text-[11px]">
-          <div>Timestamp: <span className="font-mono">{m.timestampMs} ({m.timestampType})</span></div>
-          <div>Sizes: <span className="font-mono">K={m.keySize}B · V={m.valueSize}B</span></div>
-          <div>Key SerDe: <span className="font-mono">{m.keySerde}</span></div>
-          <div>Val SerDe: <span className="font-mono">{m.valueSerde}{m.valueSchemaId ? ` (#${m.valueSchemaId})` : ""}</span></div>
+          <div>Timestamp: <span>{m.timestampMs} ({m.timestampType})</span></div>
+          <div>Sizes: <span>K={m.keySize}B · V={m.valueSize}B</span></div>
+          <div>Key SerDe: <span>{m.keySerde}</span></div>
+          <div>Val SerDe: <span>{m.valueSerde}{m.valueSchemaId ? ` (#${m.valueSchemaId})` : ""}</span></div>
         </div>
 
         <div>
           <div className="text-[11px] font-semibold text-muted-foreground mb-1">Key</div>
-          <pre className="rounded border border-border bg-background p-2 font-mono text-[11px] whitespace-pre-wrap break-all">
+          <pre className="rounded border border-border bg-background p-2 text-[11px] whitespace-pre-wrap break-all">
             {m.key ?? "null"}
           </pre>
         </div>
@@ -1154,7 +1154,7 @@ const MessageInspector = memo(function MessageInspector({
               <div className="text-[10px] text-amber-400">
                 {t(locale, "truncatedPreview")} ({msg.valueSize} B)
               </div>
-              <pre className="max-h-96 overflow-auto rounded border border-border bg-background p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all">
+              <pre className="max-h-96 overflow-auto rounded border border-border bg-background p-2.5 text-[11px] whitespace-pre-wrap break-all">
                 {msg.value ?? "null"}
               </pre>
             </div>
@@ -1176,7 +1176,7 @@ const MessageInspector = memo(function MessageInspector({
               {m.headers.map((h, i) => (
                 <div
                   key={i}
-                  className="flex items-center justify-between rounded border border-border/50 bg-background px-2 py-1 font-mono text-[11px]"
+                  className="flex items-center justify-between rounded border border-border/50 bg-background px-2 py-1 text-[11px]"
                 >
                   <span className="font-semibold text-primary">{h.key}</span>
                   <span className="truncate ml-2">

@@ -45,7 +45,7 @@ export const DiffMessagesModal: React.FC<Props> = ({ open, left, right, onClose 
           </button>
         </div>
 
-        <div className="grid grid-cols-2 border-b border-border bg-muted/30 px-4 py-1.5 font-mono text-xs">
+        <div className="grid grid-cols-2 border-b border-border bg-muted/30 px-4 py-1.5 text-xs">
           <div>
             A: {left ? `P${left.partition} @ ${left.offset} (key=${left.key ?? "null"})` : "Not selected"}
           </div>
@@ -54,7 +54,7 @@ export const DiffMessagesModal: React.FC<Props> = ({ open, left, right, onClose 
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto font-mono text-[11px]">
+        <div className="flex-1 overflow-y-auto text-[11px]">
           {Array.from({ length: maxLen }, (_, i) => {
             const l = leftLines[i] ?? "";
             const r = rightLines[i] ?? "";

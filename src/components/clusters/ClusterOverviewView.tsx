@@ -53,7 +53,7 @@ export const ClusterOverviewView: React.FC<Props> = ({ clusterView }) => {
               </span>
             )}
           </div>
-          <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+          <p className="mt-0.5 text-xs text-muted-foreground">
             {cluster.bootstrapServers} · {cluster.securityProtocol}
           </p>
         </div>

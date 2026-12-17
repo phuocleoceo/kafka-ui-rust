@@ -84,20 +84,20 @@ export const SecurityView: React.FC<Props> = ({ clusterView }) => {
                   value={principal}
                   onChange={(e) => setPrincipal(e.target.value)}
                   placeholder="User:alice"
-                  className="rounded border border-border bg-background px-2 py-1.5 font-mono"
+                  className="rounded border border-border bg-background px-2 py-1.5"
                 />
                 <input
                   value={topic}
                   onChange={(e) => setTopic(e.target.value)}
                   placeholder="Topic name"
-                  className="rounded border border-border bg-background px-2 py-1.5 font-mono"
+                  className="rounded border border-border bg-background px-2 py-1.5"
                 />
                 {preset === "consumer" && (
                   <input
                     value={group}
                     onChange={(e) => setGroup(e.target.value)}
                     placeholder="Consumer group"
-                    className="rounded border border-border bg-background px-2 py-1.5 font-mono"
+                    className="rounded border border-border bg-background px-2 py-1.5"
                   />
                 )}
                 {preset === "streams" && (
@@ -105,7 +105,7 @@ export const SecurityView: React.FC<Props> = ({ clusterView }) => {
                     value={appId}
                     onChange={(e) => setAppId(e.target.value)}
                     placeholder="application.id"
-                    className="rounded border border-border bg-background px-2 py-1.5 font-mono"
+                    className="rounded border border-border bg-background px-2 py-1.5"
                   />
                 )}
               </div>
@@ -135,7 +135,7 @@ export const SecurityView: React.FC<Props> = ({ clusterView }) => {
               </button>
 
               {generatedAcls.length > 0 && (
-                <table className="w-full text-left font-mono text-[11px]">
+                <table className="w-full text-left text-[11px]">
                   <thead className="border-b border-border text-muted-foreground">
                     <tr>
                       <th className="py-1 pr-3">Principal</th>
@@ -169,7 +169,7 @@ export const SecurityView: React.FC<Props> = ({ clusterView }) => {
                 value={csvText}
                 onChange={(e) => setCsvText(e.target.value)}
                 placeholder="Principal,ResourceType,PatternType,ResourceName,Operation,Permission,Host"
-                className="w-full rounded border border-border bg-background p-2 font-mono text-[11px]"
+                className="w-full rounded border border-border bg-background p-2 text-[11px]"
               />
               <button
                 onClick={async () => {
@@ -212,7 +212,7 @@ export const SecurityView: React.FC<Props> = ({ clusterView }) => {
                   value={quotaEntityName}
                   onChange={(e) => setQuotaEntityName(e.target.value)}
                   placeholder="Entity name (empty = default)"
-                  className="w-44 rounded border border-border bg-background px-2 py-1 font-mono"
+                  className="w-44 rounded border border-border bg-background px-2 py-1"
                 />
                 <select
                   value={quotaKey}
@@ -227,7 +227,7 @@ export const SecurityView: React.FC<Props> = ({ clusterView }) => {
                 <input
                   value={quotaValue}
                   onChange={(e) => setQuotaValue(e.target.value)}
-                  className="w-28 rounded border border-border bg-background px-2 py-1 font-mono"
+                  className="w-28 rounded border border-border bg-background px-2 py-1"
                 />
                 <button
                   onClick={async () => {
@@ -264,7 +264,7 @@ export const SecurityView: React.FC<Props> = ({ clusterView }) => {
                   <th className="py-2">Quota Values</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border/50 font-mono">
+              <tbody className="divide-y divide-border/50">
                 {quotasQ.data?.map((q, idx) => (
                   <tr key={idx}>
                     <td className="py-2 pr-4">

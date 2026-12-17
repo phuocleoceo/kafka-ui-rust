@@ -114,7 +114,7 @@ export const KafkaConnectView: React.FC<Props> = ({ clusterView }) => {
               }`}
             >
               <div className="flex items-center justify-between">
-                <span className="truncate font-mono font-medium">{c.name}</span>
+                <span className="truncate font-medium">{c.name}</span>
                 <span
                   className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                     c.state === "RUNNING"
@@ -145,7 +145,7 @@ export const KafkaConnectView: React.FC<Props> = ({ clusterView }) => {
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="font-mono text-sm font-semibold">{detailQ.data.summary.name}</h2>
+                <h2 className="text-sm font-semibold">{detailQ.data.summary.name}</h2>
                 <div className="text-muted-foreground">
                   {detailQ.data.summary.connectorClass} · Connect v{infoQ.data?.version ?? "?"}
                 </div>
@@ -209,7 +209,7 @@ export const KafkaConnectView: React.FC<Props> = ({ clusterView }) => {
                 {detailQ.data.tasks.map((t) => (
                   <div key={t.id} className="rounded border border-border bg-card p-3 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="font-mono">
+                      <span>
                         Task #{t.id} · {t.workerId} · <strong>{t.state}</strong>
                       </span>
                       <button
@@ -223,7 +223,7 @@ export const KafkaConnectView: React.FC<Props> = ({ clusterView }) => {
                       </button>
                     </div>
                     {t.trace && (
-                      <pre className="max-h-40 overflow-auto rounded bg-rose-950/40 p-2 font-mono text-[10px] text-rose-300">
+                      <pre className="max-h-40 overflow-auto rounded bg-rose-950/40 p-2 text-[10px] text-rose-300">
                         {t.trace}
                       </pre>
                     )}
@@ -236,7 +236,7 @@ export const KafkaConnectView: React.FC<Props> = ({ clusterView }) => {
               <h3 className="font-semibold mb-1">Topics ({detailQ.data.topics.length})</h3>
               <div className="flex flex-wrap gap-1.5">
                 {detailQ.data.topics.map((tp) => (
-                  <span key={tp} className="rounded bg-muted px-2 py-0.5 font-mono">
+                  <span key={tp} className="rounded bg-muted px-2 py-0.5">
                     {tp}
                   </span>
                 ))}
@@ -245,7 +245,7 @@ export const KafkaConnectView: React.FC<Props> = ({ clusterView }) => {
 
             <div>
               <h3 className="font-semibold mb-1">Config (Sanitized)</h3>
-              <pre className="max-h-80 overflow-auto rounded border border-border bg-card p-3 font-mono text-[11px]">
+              <pre className="max-h-80 overflow-auto rounded border border-border bg-card p-3 text-[11px]">
                 {JSON.stringify(detailQ.data.config, null, 2)}
               </pre>
             </div>

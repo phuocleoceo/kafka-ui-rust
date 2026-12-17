@@ -1,9 +1,9 @@
 name: CI
 
+# Run only for commits landing on main (direct pushes or merged branches).
 on:
   push:
     branches: [main]
-  pull_request:
 
 env:
   CARGO_TERM_COLOR: always

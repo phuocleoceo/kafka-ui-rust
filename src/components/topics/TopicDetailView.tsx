@@ -124,7 +124,7 @@ export const TopicDetailView: React.FC<Props> = ({
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex items-center justify-between border-b border-border px-5 py-2.5">
         <div className="flex items-center gap-3">
-          <h2 className="font-mono text-sm font-semibold">{topicName}</h2>
+          <h2 className="text-sm font-semibold">{topicName}</h2>
           {detailsQ.data && (
             <span className="text-xs text-muted-foreground">
               {detailsQ.data.summary.partitionCount} parts · RF {detailsQ.data.summary.replicationFactor} · ~
@@ -184,7 +184,7 @@ export const TopicDetailView: React.FC<Props> = ({
                   <th className="py-2">Est. Count</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border/50 font-mono">
+              <tbody className="divide-y divide-border/50">
                 {detailsQ.data?.partitions.map((p) => (
                   <tr key={p.partition} className="hover:bg-muted/30">
                     <td className="py-2 pr-4 font-semibold">{p.partition}</td>
@@ -220,13 +220,13 @@ export const TopicDetailView: React.FC<Props> = ({
                   value={editKey}
                   onChange={(e) => setEditKey(e.target.value)}
                   placeholder="retention.ms"
-                  className="w-56 rounded border border-border bg-background px-2.5 py-1 font-mono"
+                  className="w-56 rounded border border-border bg-background px-2.5 py-1"
                 />
                 <input
                   value={editVal}
                   onChange={(e) => setEditVal(e.target.value)}
                   placeholder="604800000"
-                  className="w-48 rounded border border-border bg-background px-2.5 py-1 font-mono"
+                  className="w-48 rounded border border-border bg-background px-2.5 py-1"
                 />
                 <button
                   onClick={handleAlterConfig}
@@ -247,8 +247,8 @@ export const TopicDetailView: React.FC<Props> = ({
               <tbody className="divide-y divide-border/50">
                 {detailsQ.data?.configs.map((c) => (
                   <tr key={c.name} className="hover:bg-muted/25">
-                    <td className="py-1.5 pr-4 font-mono">{c.name}</td>
-                    <td className="py-1.5 pr-4 font-mono">{humanizeConfigValue(c.name, c.value)}</td>
+                    <td className="py-1.5 pr-4">{c.name}</td>
+                    <td className="py-1.5 pr-4">{humanizeConfigValue(c.name, c.value)}</td>
                     <td className="py-1.5">
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] ${
@@ -297,14 +297,14 @@ export const TopicDetailView: React.FC<Props> = ({
                   <div className="space-y-1.5">
                     {analysisQ.data.partitionStats.map((ps) => (
                       <div key={ps.partition} className="flex items-center gap-3">
-                        <span className="w-16 font-mono">Part {ps.partition}</span>
+                        <span className="w-16">Part {ps.partition}</span>
                         <div className="flex-1 h-2 rounded bg-muted overflow-hidden">
                           <div
                             className="h-full bg-primary"
                             style={{ width: `${Math.min(100, ps.sharePct)}%` }}
                           />
                         </div>
-                        <span className="w-28 text-right font-mono text-muted-foreground">
+                        <span className="w-28 text-right text-muted-foreground">
                           {ps.messageCount} ({ps.sharePct}%)
                         </span>
                       </div>
@@ -333,7 +333,7 @@ export const TopicDetailView: React.FC<Props> = ({
                   <th className="py-2">Txn Start Offset</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border/50 font-mono">
+              <tbody className="divide-y divide-border/50">
                 {producersQ.data?.map((pr, idx) => (
                   <tr key={idx}>
                     <td className="py-2 pr-4">{pr.partition}</td>
@@ -396,7 +396,7 @@ export const TopicDetailView: React.FC<Props> = ({
                 <input
                   value={cloneName}
                   onChange={(e) => setCloneName(e.target.value)}
-                  className="flex-1 rounded border border-border bg-background px-2.5 py-1 font-mono"
+                  className="flex-1 rounded border border-border bg-background px-2.5 py-1"
                 />
                 <button
                   disabled={cluster.readOnly}
@@ -475,6 +475,6 @@ export const TopicDetailView: React.FC<Props> = ({
 const StatBox: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div className="rounded border border-border bg-card p-3">
     <div className="text-[11px] text-muted-foreground">{label}</div>
-    <div className="mt-1 font-mono text-sm font-bold">{value}</div>
+    <div className="mt-1 text-sm font-bold">{value}</div>
   </div>
 );

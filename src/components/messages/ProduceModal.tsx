@@ -316,7 +316,7 @@ export const ProduceModal: React.FC<Props> = ({
                   value={key}
                   onChange={(e) => setKey(e.target.value)}
                   placeholder="order-123"
-                  className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                  className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5"
                 />
               </div>
               <div>
@@ -336,7 +336,7 @@ export const ProduceModal: React.FC<Props> = ({
                     rows={7}
                     value={value}
                     onChange={(e) => setValue(e.target.value)}
-                    className="mt-1 w-full rounded border border-border bg-background p-2.5 font-mono"
+                    className="mt-1 w-full rounded border border-border bg-background p-2.5"
                   />
                 )}
               </div>
@@ -347,7 +347,7 @@ export const ProduceModal: React.FC<Props> = ({
                   value={headersText}
                   onChange={(e) => setHeadersText(e.target.value)}
                   placeholder="region=ap-southeast-1"
-                  className="mt-1 w-full rounded border border-border bg-background p-2 font-mono"
+                  className="mt-1 w-full rounded border border-border bg-background p-2"
                 />
               </div>
             </>
@@ -360,7 +360,7 @@ export const ProduceModal: React.FC<Props> = ({
                 rows={10}
                 value={batchContent}
                 onChange={(e) => setBatchContent(e.target.value)}
-                className="mt-1 w-full rounded border border-border bg-background p-2.5 font-mono"
+                className="mt-1 w-full rounded border border-border bg-background p-2.5"
               />
             </div>
           )}

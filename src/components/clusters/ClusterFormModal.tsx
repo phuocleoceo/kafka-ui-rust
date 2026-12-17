@@ -234,7 +234,7 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
                   value={profile.bootstrapServers}
                   onChange={(e) => setProfile({ ...profile, bootstrapServers: e.target.value })}
                   placeholder="localhost:9092,broker2:9092"
-                  className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono outline-none focus:border-primary"
+                  className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 outline-none focus:border-primary"
                 />
               </div>
 
@@ -396,7 +396,7 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
                           })
                         }
                         placeholder="/path/to/ca.pem"
-                        className="mt-1 w-full rounded border border-border bg-background px-2 py-1.5 font-mono"
+                        className="mt-1 w-full rounded border border-border bg-background px-2 py-1.5"
                       />
                     </div>
                     <div>
@@ -413,7 +413,7 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
                           })
                         }
                         placeholder="/path/to/client.pem"
-                        className="mt-1 w-full rounded border border-border bg-background px-2 py-1.5 font-mono"
+                        className="mt-1 w-full rounded border border-border bg-background px-2 py-1.5"
                       />
                     </div>
                     <div>
@@ -430,7 +430,7 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
                           })
                         }
                         placeholder="/path/to/client.key"
-                        className="mt-1 w-full rounded border border-border bg-background px-2 py-1.5 font-mono"
+                        className="mt-1 w-full rounded border border-border bg-background px-2 py-1.5"
                       />
                     </div>
                     <div>
@@ -474,7 +474,7 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
                   value={srUrlsText}
                   onChange={(e) => setSrUrlsText(e.target.value)}
                   placeholder="http://localhost:8081 (comma-separated for failover)"
-                  className="w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                  className="w-full rounded border border-border bg-background px-2.5 py-1.5"
                 />
                 <input
                   type="password"
@@ -498,7 +498,7 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
                     value={connectUrl}
                     onChange={(e) => setConnectUrl(e.target.value)}
                     placeholder="http://localhost:8083"
-                    className="col-span-2 rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                    className="col-span-2 rounded border border-border bg-background px-2.5 py-1.5"
                   />
                 </div>
               </div>
@@ -512,7 +512,7 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
                       setProfile({ ...profile, ksqldbUrl: e.target.value || null })
                     }
                     placeholder="http://localhost:8088"
-                    className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                    className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5"
                   />
                 </div>
                 <div>
@@ -523,7 +523,7 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
                       setProfile({ ...profile, prometheusUrl: e.target.value || null })
                     }
                     placeholder="http://localhost:9090"
-                    className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                    className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5"
                   />
                 </div>
               </div>
@@ -570,7 +570,7 @@ export const ClusterFormModal: React.FC<Props> = ({ open, editing, onClose, onSa
                   value={advPropsText}
                   onChange={(e) => setAdvPropsText(e.target.value)}
                   placeholder="socket.keepalive.enable=true"
-                  className="mt-1 w-full rounded border border-border bg-background p-2.5 font-mono text-xs"
+                  className="mt-1 w-full rounded border border-border bg-background p-2.5 text-xs"
                 />
               </div>
             </div>

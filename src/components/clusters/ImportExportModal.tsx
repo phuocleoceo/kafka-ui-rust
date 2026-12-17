@@ -84,7 +84,7 @@ export const ImportExportModal: React.FC<Props> = ({ open, onClose, onImported }
               value={content}
               onChange={(e) => setContent(e.target.value)}
               placeholder="Paste YAML, client.properties, or env vars here..."
-              className="w-full rounded border border-border bg-background p-2.5 font-mono text-xs"
+              className="w-full rounded border border-border bg-background p-2.5 text-xs"
             />
             <button
               onClick={handleImport}
@@ -125,7 +125,7 @@ export const ImportExportModal: React.FC<Props> = ({ open, onClose, onImported }
                 readOnly
                 rows={6}
                 value={exportedYaml}
-                className="w-full rounded border border-border bg-background p-2.5 font-mono text-[11px]"
+                className="w-full rounded border border-border bg-background p-2.5 text-[11px]"
               />
             )}
           </div>

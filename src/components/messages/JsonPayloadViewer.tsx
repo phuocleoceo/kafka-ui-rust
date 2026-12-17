@@ -437,7 +437,7 @@ export const JsonPayloadViewer = memo(function JsonPayloadViewer({
 
   if (raw === null || raw === undefined) {
     return (
-      <pre className="rounded border border-border bg-background p-2.5 font-mono text-[11px] italic text-rose-500 dark:text-rose-400">
+      <pre className="rounded border border-border bg-background p-2.5 text-[11px] italic text-rose-500 dark:text-rose-400">
         null (Tombstone)
       </pre>
     );
@@ -445,7 +445,7 @@ export const JsonPayloadViewer = memo(function JsonPayloadViewer({
 
   if (!parsedResult.ok) {
     return (
-      <pre className="max-h-96 overflow-auto rounded border border-border bg-background p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all">
+      <pre className="max-h-96 overflow-auto rounded border border-border bg-background p-2.5 text-[11px] whitespace-pre-wrap break-all">
         {raw}
       </pre>
     );
@@ -523,7 +523,7 @@ export const JsonPayloadViewer = memo(function JsonPayloadViewer({
       </div>
 
       {viewMode === "tree" ? (
-        <div className="max-h-96 overflow-auto p-2 font-mono text-[11px]">
+        <div className="max-h-96 overflow-auto p-2 text-[11px]">
           <JsonTreeNode
             value={parsedResult.parsed}
             path="$"
@@ -538,7 +538,7 @@ export const JsonPayloadViewer = memo(function JsonPayloadViewer({
           />
         </div>
       ) : (
-        <pre className="max-h-96 overflow-auto p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all">
+        <pre className="max-h-96 overflow-auto p-2.5 text-[11px] whitespace-pre-wrap break-all">
           {rawNodes}
         </pre>
       )}

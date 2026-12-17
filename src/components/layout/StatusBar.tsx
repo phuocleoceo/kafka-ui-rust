@@ -63,7 +63,7 @@ export const StatusBar: React.FC<Props> = ({ activeCluster, pathsInfo }) => {
             <span className="truncate font-medium text-foreground">
               {activeCluster.profile.name}
             </span>
-            <span className="hidden md:inline truncate font-mono text-[10px] opacity-75">
+            <span className="hidden md:inline truncate text-[10px] opacity-75">
               {activeCluster.profile.bootstrapServers}
             </span>
             {activeCluster.profile.readOnly ? (
@@ -103,7 +103,7 @@ export const StatusBar: React.FC<Props> = ({ activeCluster, pathsInfo }) => {
           onClick={() => setLocale(locale === "en" ? "vi" : "en", { persist: true })}
           title={t(locale, "switchLanguage")}
           aria-label={t(locale, "switchLanguage")}
-          className="rounded border border-border/70 bg-background/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase hover:bg-muted hover:text-foreground"
+          className="rounded border border-border/70 bg-background/60 px-1.5 py-0.5 text-[10px] font-semibold uppercase hover:bg-muted hover:text-foreground"
         >
           {locale}
         </button>
@@ -122,7 +122,7 @@ export const StatusBar: React.FC<Props> = ({ activeCluster, pathsInfo }) => {
             type="button"
             onClick={resetZoom}
             title="Reset Zoom to 100% (⌘/Ctrl 0)"
-            className="min-w-[36px] rounded px-1 font-mono text-[10px] hover:bg-muted hover:text-foreground"
+            className="min-w-[36px] rounded px-1 text-[10px] hover:bg-muted hover:text-foreground"
           >
             {Math.round(uiZoom * 100)}%
           </button>

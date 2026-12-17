@@ -195,7 +195,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-mono font-medium">{g.groupId}</span>
+                <span className="truncate font-medium">{g.groupId}</span>
                 <span
                   className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                     STATE_BADGE[g.state] ?? STATE_BADGE.UNKNOWN
@@ -207,17 +207,17 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
               <div className="mt-1 grid grid-cols-3 gap-2 text-[11px] text-muted-foreground">
                 <span title="Members">
                   Members:{" "}
-                  <span className="font-mono text-foreground/80">
+                  <span className="text-foreground/80">
                     {lag ? (lag.membersCount ?? "—") : "—"}
                   </span>
                 </span>
                 <span title="Topics">
                   Topics:{" "}
-                  <span className="font-mono text-foreground/80">{lag ? lag.topicsCount : "—"}</span>
+                  <span className="text-foreground/80">{lag ? lag.topicsCount : "—"}</span>
                 </span>
                 <span title="Total lag">
                   Lag:{" "}
-                  <span className={`font-mono ${lag ? lagColorClass(lag.totalLag) : ""}`}>
+                  <span className={lag ? lagColorClass(lag.totalLag) : ""}>
                     {lag ? formatBigIntString(lag.totalLag) : "—"}
                   </span>
                 </span>
@@ -231,7 +231,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
         </div>
         {filtered.length > PAGE_SIZE && (
           <div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2 text-muted-foreground">
-            <span className="font-mono">
+            <span>
               {(safePage * PAGE_SIZE + 1).toLocaleString()}–
               {Math.min((safePage + 1) * PAGE_SIZE, filtered.length).toLocaleString()} /{" "}
               {filtered.length.toLocaleString()}
@@ -245,7 +245,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
             >
               ‹
             </button>
-            <span className="font-mono">
+            <span>
               {safePage + 1} / {pageCount}
             </span>
             <button
@@ -278,7 +278,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
           <div className="space-y-5">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="font-mono text-sm font-semibold">{detailQ.data.summary.groupId}</h2>
+                <h2 className="text-sm font-semibold">{detailQ.data.summary.groupId}</h2>
                 <div className="mt-1 flex items-center gap-2 text-muted-foreground">
                   <span
                     className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
@@ -326,7 +326,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
                     <th className="py-2">Lag</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border/50 font-mono">
+                <tbody className="divide-y divide-border/50">
                   {detailQ.data.offsets.slice(0, offsetsLimit).map((o) => {
                     const lagColor = lagColorClass(o.lag);
                     return (
@@ -368,7 +368,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
                 {detailQ.data.members.slice(0, membersLimit).map((m) => (
                   <div
                     key={m.memberId}
-                    className="rounded border border-border bg-card p-2.5 font-mono text-[11px]"
+                    className="rounded border border-border bg-card p-2.5 text-[11px]"
                   >
                     <div>
                       <strong>{m.clientId}</strong> ({m.clientHost})
@@ -403,7 +403,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
             className="w-full max-w-2xl rounded-xl border border-border bg-card p-5 space-y-4 shadow-2xl"
           >
             <h3 className="text-sm font-semibold">
-              Reset Offsets — <code className="font-mono">{selectedGroup}</code>
+              Reset Offsets — <code>{selectedGroup}</code>
             </h3>
             <p className="text-muted-foreground">
               Group must be <strong>EMPTY</strong> or <strong>DEAD</strong>. Run a Dry-Run Preview first to verify new offsets.
@@ -414,7 +414,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
                 <input
                   value={resetTopic}
                   onChange={(e) => setResetTopic(e.target.value)}
-                  className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                  className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5"
                 />
               </div>
               <div>
@@ -441,7 +441,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
                     value={resetArg}
                     onChange={(e) => setResetArg(e.target.value)}
                     placeholder={resetStrategy === "SHIFT_BY" ? "-100" : "0"}
-                    className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono"
+                    className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5"
                   />
                 </div>
               )}
@@ -449,7 +449,7 @@ export const ConsumerGroupsView: React.FC<Props> = ({ clusterView }) => {
 
             {dryRunResult && (
               <div className="max-h-56 overflow-y-auto rounded border border-border bg-background p-2">
-                <table className="w-full text-left font-mono text-[11px]">
+                <table className="w-full text-left text-[11px]">
                   <thead className="border-b border-border text-muted-foreground">
                     <tr>
                       <th className="py-1 pr-3">Part</th>

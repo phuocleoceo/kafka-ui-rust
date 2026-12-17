@@ -139,7 +139,7 @@ export const SettingsView: React.FC<SettingsProps> = ({ pathsInfo }) => {
             <label className="text-muted-foreground">
               UI Scale / Zoom <span className="opacity-70">(⌘/Ctrl + / - / 0 / Scroll)</span>
             </label>
-            <span className="font-mono font-semibold text-foreground">
+            <span className="font-semibold text-foreground">
               {Math.round(uiZoom * 100)}%
             </span>
           </div>
@@ -220,7 +220,7 @@ export const SettingsView: React.FC<SettingsProps> = ({ pathsInfo }) => {
       </div>
 
       {pathsInfo && (
-        <div className="rounded-lg border border-border bg-card p-4 space-y-1 font-mono text-[11px] text-muted-foreground">
+        <div className="rounded-lg border border-border bg-card p-4 space-y-1 text-[11px] text-muted-foreground">
           <div>Config Dir: {pathsInfo.configDir}</div>
           <div>Data Dir: {pathsInfo.dataDir}</div>
           <div>Log Dir: {pathsInfo.logDir}</div>
@@ -265,7 +265,7 @@ export const ActivityLogView: React.FC = () => {
             <th className="py-2">Status</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-border/50 font-mono text-[11px]">
+        <tbody className="divide-y divide-border/50 text-[11px]">
           {activityQ.data?.map((e) => (
             <tr key={e.id}>
               <td className="py-2 pr-4 text-muted-foreground">
